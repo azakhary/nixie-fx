@@ -46,6 +46,10 @@ import {
   getProceduralBillboardTexture,
   proceduralBillboardTextureKey,
 } from "./proceduralBillboardTexture";
+import {
+  createCodeMaterial,
+  type ThreeCodeMaterialBinding,
+} from "./codeMaterial";
 import { cloneTextureView, rawColorSpaceTextureView } from "./textureViews";
 import type { ThreeVfxEffectInstanceOptions } from "./types";
 
@@ -62,6 +66,11 @@ export interface ThreeEmitterMaterialResolution {
   key: string;
   /** Node materials receive the same explicit playback clock as GLSL. */
   updateTime?: (timeSeconds: number) => void;
+  /**
+   * Set for hand-written GLSL. The material owns blending, depth and faces then,
+   * and particle values go through this binding.
+   */
+  code?: ThreeCodeMaterialBinding | null;
 }
 
 /** The Three blending constant for a resolved effective blend (I12-G). */
@@ -106,6 +115,8 @@ export function createThreeTrailMaterial(
     options,
   );
   const material = resolution.material;
+  // The author reads the attributes of the ribbon himself.
+  if (resolution.code) return resolution;
   material.vertexColors = true;
   if (
     !(material instanceof ShaderMaterial) &&
@@ -155,6 +166,13 @@ export function createThreeEmitterMaterial(
   const materialGraph = materialInstance
     ? options.materialGraphProvider?.(materialInstance.shaderId)
     : undefined;
+  if (materialInstance && materialGraph?.code)
+    return createThreeCodeEmitterMaterial(
+      emitter,
+      materialGraph,
+      materialInstance,
+      options,
+    );
   const litShading = isLitParticleShading(emitter, materialGraph);
   const source = resolveEmitterTexture(emitter, options, materialGraph);
   const sourceTexture = source.texture;
@@ -331,6 +349,45 @@ export function createThreeEmitterMaterial(
   };
 }
 
+function createThreeCodeEmitterMaterial(
+  emitter: ParticleEmitterDefinition,
+  graph: ShaderGraph,
+  instance: NonNullable<ParticleEmitterDefinition["render"]["material"]>,
+  options: ThreeVfxEffectInstanceOptions,
+): ThreeEmitterMaterialResolution {
+  const code = createCodeMaterial(graph, instance, {
+    textureProvider: options.textureProvider,
+    shaderIncludeProvider: options.shaderIncludeProvider,
+    globalUniforms: options.globalUniforms,
+    effectUniforms: options.effectUniforms,
+    onShaderDiagnostics: options.onShaderDiagnostics,
+    programCache: options.programCache,
+    cacheKey: `${emitter.id}:${emitter.mode}`,
+  });
+  const { blending } = graph.code!.state;
+  return {
+    material: code.material,
+    ownedTextures: [],
+    fixed: null,
+    particleColorUsage: { rgb: true, alpha: true },
+    opacityIsConstantOne: false,
+    materialBlend:
+      blending === "none"
+        ? "opaque"
+        : blending === "additive"
+          ? "add"
+          : "normal",
+    missingMaterialRef: null,
+    unsupportedFeatures: code.diagnostics.map(
+      ({ section, line, message }) =>
+        `${emitter.id}.render.material: ${section}${line ? `:${line}` : ""}: ${message}`,
+    ),
+    key: `code:${graph.id}:${JSON.stringify(instance.paramOverrides)}`,
+    updateTime: code.usesTime ? code.updateTime : undefined,
+    code,
+  };
+}
+
 /**
  * Whether a fixed-function (Tier 0/1 or texture-only) emitter renders lit on
  * Three: the emitter's own Shading toggle or a material whose Shading Model
@@ -479,15 +536,28 @@ function createThreeShaderMaterial(
   // across views and effect instances, so respawns never re-upload it.
   const graphTexture = (source: Texture | null): Texture | null =>
     source ? rawColorSpaceTextureView(source) : null;
+  // A texture that repeats by itself needs no fract(), whose jump picks the
+  // smallest mipmap along a thin line.
+  const repeats = (texture: Texture | null | undefined): boolean =>
+    texture?.wrapS === RepeatWrapping && texture.wrapT === RepeatWrapping;
+  let fragment = compiled.fragment;
+  if (repeats(mainTexture))
+    fragment = fragment
+      .split("uSubUv.xy + fract(uv) * uSubUv.zw")
+      .join(
+        "uSubUv.xy + (uSubUv.zw == vec2(1.0) ? uv : fract(uv)) * uSubUv.zw",
+      );
   const samplerUniforms: Record<string, { value: Texture | null }> = {};
   for (const sampler of compiled.samplers) {
-    samplerUniforms[sampler.uniform] = {
-      value: graphTexture(
-        options.textureProvider?.getTexture(
-          createTextureAssetRef(sampler.path),
-        ) ?? mainTexture,
-      ),
-    };
+    const source =
+      options.textureProvider?.getTexture(
+        createTextureAssetRef(sampler.path),
+      ) ?? mainTexture;
+    if (repeats(source))
+      fragment = fragment
+        .split(`texture2D(${sampler.uniform}, fract(`)
+        .join(`texture2D(${sampler.uniform}, (`);
+    samplerUniforms[sampler.uniform] = { value: graphTexture(source) };
   }
   const effectiveBlend = resolveEffectiveParticleBlend(
     emitter.render.blend,
@@ -512,8 +582,8 @@ function createThreeShaderMaterial(
           ? THREE_LIT_PARTICLE_MATERIAL_VERTEX_SHADER
           : THREE_PARTICLE_MATERIAL_VERTEX_SHADER,
     fragmentShader: sceneLit
-      ? `${outputPrefix}${THREE_SCENE_LIGHTS_FRAGMENT_PREFIX}${compiled.fragment}`
-      : `${outputPrefix}${compiled.fragment}`,
+      ? `${outputPrefix}${THREE_SCENE_LIGHTS_FRAGMENT_PREFIX}${fragment}`
+      : `${outputPrefix}${fragment}`,
     lights: sceneLit,
     uniforms: {
       ...(sceneLit ? UniformsUtils.clone(UniformsLib.lights) : {}),

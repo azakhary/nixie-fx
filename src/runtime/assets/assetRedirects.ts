@@ -98,6 +98,7 @@ export function rewriteAssetRedirectPaths(
   if (
     (source.type === "texture" ||
       source.type === "mesh" ||
+      source.type === "shaderInclude" ||
       source.type === "material") &&
     typeof source.path === "string"
   ) {

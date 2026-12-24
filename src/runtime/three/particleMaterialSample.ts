@@ -1,7 +1,9 @@
 import {
   MeshBasicMaterial,
   ShaderMaterial,
+  type Material,
   type MeshStandardMaterial,
+  type Vector4,
 } from "three";
 import {
   resolveParticleDepthWrite,
@@ -65,6 +67,7 @@ export function applyThreeShaderSample(
     emitter.render.blend,
     materialBlend,
   );
+  const passes = passState(material);
   material.depthTest = emitter.render.depthTest;
   if (materialBlendOverridesEmitter(effectiveBlend)) {
     // Masked/opaque bypass the I12-A gate: opaque ignores alpha by definition
@@ -95,20 +98,48 @@ export function applyThreeShaderSample(
     material.blending = threeBlendingForEffectiveBlend(effectiveBlend);
     material.premultipliedAlpha = effectiveBlend === "premultiplied";
   }
-  material.needsUpdate = true;
+  if (passState(material) !== passes) material.needsUpdate = true;
   const dynamicParams = material.uniforms.uDynamicParams?.value as
-    { set: (x: number, y: number, z: number, w: number) => void } | undefined;
-  const dynamicValues = sampleEmitterDynamicParams(emitter, sample);
-  dynamicParams?.set(
-    dynamicValues[0],
-    dynamicValues[1],
-    dynamicValues[2],
-    dynamicValues[3],
-  );
+    Vector4 | undefined;
+  if (dynamicParams) writeEmitterDynamicParams(emitter, sample, dynamicParams);
   if (material.uniforms.uTime) {
     material.uniforms.uTime.value = timeSeconds;
   }
   material.uniformsNeedUpdate = true;
+}
+
+/**
+ * The state of a material that is built into its program. A new version makes
+ * Three describe the whole program again, so only a change may ask for one.
+ */
+export function passState(material: Material): number {
+  return (
+    material.blending * 4 +
+    Number(material.transparent) * 2 +
+    Number(material.premultipliedAlpha)
+  );
+}
+
+export function writeEmitterDynamicParams(
+  emitter: ParticleEmitterDefinition,
+  sample: ParticleSample,
+  out: Vector4,
+): void {
+  if (!emitter.modules.customData) {
+    out.set(0, 0, 0, 0);
+    return;
+  }
+  const { channels } = emitter.advanced.customData;
+  for (let index = 0; index < 4; index++)
+    out.setComponent(
+      index,
+      sampleParticleScalarValue(
+        channels[index]!,
+        sample.normalizedAge,
+        sample.seed,
+        sample.loopAge,
+      ),
+    );
 }
 
 export function sampleEmitterDynamicParams(

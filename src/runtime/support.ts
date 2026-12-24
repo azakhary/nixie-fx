@@ -104,11 +104,14 @@ export function collectThreeBackendSupport(
       });
     }
     if (emitter.mode === "mesh" && emitter.mesh.renderMode === "meshAsset") {
-      if (!emitter.mesh.asset) {
-        blockers.push({
+      // An object may wait for the geometry of the host, a ribbon needs none.
+      if (!emitter.mesh.asset && !emitter.ribbon) {
+        (emitter.object ? warnings : blockers).push({
           code: "mode.meshAsset.missing",
           path: `${emitterPath}.mesh.asset`,
-          message: "Three mesh particles require a prepared mesh asset ref.",
+          message: emitter.object
+            ? "The host has to supply the geometry with setRenderGeometry."
+            : "Three mesh particles require a prepared mesh asset ref.",
           emitterId: emitter.id,
           emitterIndex,
         });

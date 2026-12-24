@@ -41,6 +41,51 @@ export function emptyEmitterDrawResult(): ThreeEmitterDrawResult {
   };
 }
 
+/**
+ * A list that is collected anew in each frame. It hands out the same array for
+ * as long as the content is the same, and allocates only when it changes.
+ */
+export class SteadyList<T> {
+  private list: T[] = [];
+  private changed: T[] | null = null;
+  private count = 0;
+
+  begin(): void {
+    this.changed = null;
+    this.count = 0;
+  }
+
+  add(item: T): void {
+    if (this.changed) this.changed.push(item);
+    else if (this.count < this.list.length && this.list[this.count] === item)
+      this.count++;
+    else {
+      this.changed = this.list.slice(0, this.count);
+      this.changed.push(item);
+    }
+  }
+
+  addAll(items: readonly T[]): void {
+    for (let i = 0; i < items.length; i++) this.add(items[i]!);
+  }
+
+  /** For ids: leaves out what is missing or already there. */
+  addOnce(item: T | null | undefined): void {
+    if (item == null) return;
+    const list = this.changed ?? this.list;
+    const size = this.changed ? list.length : this.count;
+    for (let i = 0; i < size; i++) if (list[i] === item) return;
+    this.add(item);
+  }
+
+  end(): T[] {
+    if (this.changed) this.list = this.changed;
+    else if (this.count < this.list.length)
+      this.list = this.list.slice(0, this.count);
+    return this.list;
+  }
+}
+
 export function normalizeOr(value: Vector3, fallback: Vector3): Vector3 {
   return value.lengthSq() > 0.000001 ? value.normalize() : value.copy(fallback);
 }
@@ -117,6 +162,14 @@ export function renderOrderForParticleSortMode(
     default:
       return base;
   }
+}
+
+/** The authored render order, else the one computed for the emitter. */
+export function exactRenderOrder(
+  emitter: ParticleEmitterDefinition,
+  computed: number,
+): number {
+  return emitter.render.renderOrder ?? computed;
 }
 
 export function updateInstancedParticleOrder(

@@ -1,5 +1,8 @@
 import { Group, type Camera, type Object3D, type Scene } from "three";
-import { type ParticleEffectDefinition } from "../../engine/particles";
+import type {
+  ParticleEffectDefinition,
+  ParticleMeshAssetRef,
+} from "../../engine/particles";
 import {
   THREE_3D_BACKEND_CAPABILITIES,
   type VfxBackendSupportReport,
@@ -10,7 +13,8 @@ import { collectThreeBackendSupport } from "../support";
 import type { ThreeVfxRendererOptions, ThreeVfxRendererStats } from "./types";
 
 import { ThreeVfxEffectInstance } from "./effectInstance";
-import { clamp, createEmptyEffectStats } from "./rendererUtils";
+import { ThreeProgramCache } from "./programCache";
+import { SteadyList, clamp, createEmptyEffectStats } from "./rendererUtils";
 export { ThreeVfxEffectInstance } from "./effectInstance";
 export { normalizeThreeVfxEffect } from "./normalizeEffect";
 export { updateInstancedParticleOrder } from "./rendererUtils";
@@ -24,13 +28,20 @@ export class ThreeVfxRenderer implements VfxRendererBackend<Object3D | Scene> {
   };
 
   private readonly instances = new Set<ThreeVfxEffectInstance>();
+  private readonly missing = {
+    meshes: new SteadyList<ParticleMeshAssetRef>(),
+    materials: new SteadyList<string>(),
+    features: new SteadyList<string>(),
+  };
   private camera: Camera;
   private previewBloomEnabled: boolean;
   private previewBloomThreshold: number;
   private previewExposureStops: number;
   private destroyed = false;
+  private readonly programCache: ThreeProgramCache;
 
   constructor(private readonly options: ThreeVfxRendererOptions) {
+    this.programCache = options.programCache ?? new ThreeProgramCache();
     this.camera = options.camera;
     this.previewBloomThreshold = Math.max(
       0,
@@ -64,6 +75,12 @@ export class ThreeVfxRenderer implements VfxRendererBackend<Object3D | Scene> {
       meshProvider: this.options.meshProvider,
       materialProvider: this.options.materialProvider,
       materialGraphProvider: this.options.materialGraphProvider,
+      shaderIncludeProvider: this.options.shaderIncludeProvider,
+      globalUniforms: this.options.globalUniforms,
+      onShaderDiagnostics: this.options.onShaderDiagnostics,
+      programCache: this.programCache,
+      layers: this.options.layers,
+      prepareMaterial: this.options.prepareMaterial,
       position: options.position,
       rotation: options.rotation,
       scale: options.scale,
@@ -135,25 +152,40 @@ export class ThreeVfxRenderer implements VfxRendererBackend<Object3D | Scene> {
     this.destroyed = true;
     for (const instance of [...this.instances])
       this.removeEffect(instance, true);
+    // A cache that the host brought may serve other renderers.
+    if (!this.options.programCache) this.programCache.dispose();
     this.unmount();
   }
 
   private refreshStats(): void {
-    const aggregate = createEmptyEffectStats();
+    const { stats, missing } = this;
+    stats.activeParticles = 0;
+    stats.visibleParticles = 0;
+    stats.capacity = 0;
+    stats.emittedLastFrame = 0;
+    stats.bloomSourceParticles = 0;
+    stats.drawCalls = 0;
+    stats.instancedDrawCalls = 0;
+    stats.legacyParticleDrawCalls = 0;
+    missing.meshes.begin();
+    missing.materials.begin();
+    missing.features.begin();
     for (const instance of this.instances) {
-      aggregate.activeParticles += instance.stats.activeParticles;
-      aggregate.visibleParticles += instance.stats.visibleParticles;
-      aggregate.capacity += instance.stats.capacity;
-      aggregate.emittedLastFrame += instance.stats.emittedLastFrame;
-      aggregate.bloomSourceParticles += instance.stats.bloomSourceParticles;
-      aggregate.drawCalls += instance.stats.drawCalls;
-      aggregate.instancedDrawCalls += instance.stats.instancedDrawCalls;
-      aggregate.legacyParticleDrawCalls +=
-        instance.stats.legacyParticleDrawCalls;
-      aggregate.missingMeshRefs.push(...instance.stats.missingMeshRefs);
-      aggregate.missingMaterialRefs.push(...instance.stats.missingMaterialRefs);
-      aggregate.unsupportedFeatures.push(...instance.stats.unsupportedFeatures);
+      stats.activeParticles += instance.stats.activeParticles;
+      stats.visibleParticles += instance.stats.visibleParticles;
+      stats.capacity += instance.stats.capacity;
+      stats.emittedLastFrame += instance.stats.emittedLastFrame;
+      stats.bloomSourceParticles += instance.stats.bloomSourceParticles;
+      stats.drawCalls += instance.stats.drawCalls;
+      stats.instancedDrawCalls += instance.stats.instancedDrawCalls;
+      stats.legacyParticleDrawCalls += instance.stats.legacyParticleDrawCalls;
+      missing.meshes.addAll(instance.stats.missingMeshRefs);
+      missing.materials.addAll(instance.stats.missingMaterialRefs);
+      missing.features.addAll(instance.stats.unsupportedFeatures);
     }
-    Object.assign(this.stats, aggregate, { effectCount: this.instances.size });
+    stats.missingMeshRefs = missing.meshes.end();
+    stats.missingMaterialRefs = missing.materials.end();
+    stats.unsupportedFeatures = missing.features.end();
+    stats.effectCount = this.instances.size;
   }
 }

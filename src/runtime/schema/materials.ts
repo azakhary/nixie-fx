@@ -15,6 +15,13 @@ import {
   type MaterialParamValue,
   type MaterialTextureRef,
 } from "../../engine/materialInstance";
+import {
+  normalizeMaterialShaderCode,
+  serializeMaterialShaderCode,
+  type MaterialShaderCode,
+} from "./materialCode";
+
+export * from "./materialCode";
 
 // Instance shapes live in the engine layer (the emitter carries them); re-export
 // so all material code can import a single `materials` module.
@@ -53,6 +60,7 @@ export type MaterialParamType =
   | "float"
   | "vec2"
   | "vec3"
+  | "vec4" // no color meaning, no 0..1 clamp
   | "color" // == vec4
   | "texture"
   | "bool";
@@ -61,13 +69,28 @@ export const MATERIAL_PARAM_TYPES: readonly MaterialParamType[] = [
   "float",
   "vec2",
   "vec3",
+  "vec4",
   "color",
   "texture",
   "bool",
 ];
 
-/** `global` == Unreal CollectionParameter (a shared UBO across materials). */
-export type MaterialParamScope = "per-material" | "global";
+/**
+ * `global` == Unreal CollectionParameter (a shared UBO across materials); a
+ * code material takes it from the host's `globalUniforms` by reference.
+ * `effect` == the effect parameter of the same name.
+ */
+export type MaterialParamScope = "per-material" | "global" | "effect";
+
+/** `repeat-u` and `repeat-v` repeat along one axis and clamp the other. */
+export type MaterialTextureWrap = "clamp" | "repeat" | "repeat-u" | "repeat-v";
+const TEXTURE_WRAPS: readonly unknown[] = [
+  "clamp",
+  "repeat",
+  "repeat-u",
+  "repeat-v",
+];
+export type MaterialTextureFilter = "linear" | "nearest";
 
 /**
  * Blend states the renderer can realize (renderer key axis). `normal`/`add`
@@ -189,6 +212,34 @@ export interface MaterialParam {
   perParticleFeed?: MaterialPerParticleFeed;
   /** Built-in semantic role; currently marks the implicit material MainTex. */
   builtinRole?: MaterialParamBuiltinRole;
+  /** Array uniform of this many entries. `default` is flat then: count * channels. */
+  count?: number;
+  /** Texture sampling of code materials. Absent keeps what the provider set. */
+  textureWrap?: MaterialTextureWrap;
+  filter?: MaterialTextureFilter;
+  mipmaps?: boolean;
+  anisotropy?: number;
+  /** Whether v = 0 is the bottom row of the image. */
+  flipY?: boolean;
+  /** Decode sRGB on sampling. Off, the shader reads raw texels. */
+  srgb?: boolean;
+}
+
+/** Numbers per entry of a param; 0 for textures. */
+export function materialParamChannels(type: MaterialParamType): number {
+  switch (type) {
+    case "vec2":
+      return 2;
+    case "vec3":
+      return 3;
+    case "vec4":
+    case "color":
+      return 4;
+    case "texture":
+      return 0;
+    default:
+      return 1;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -415,6 +466,8 @@ export interface ShaderGraph {
   outputs: Partial<Record<MaterialOutputSlot, string | null>>;
   /** Marks the seeded fixed-function shader. */
   builtin?: "sprite-master";
+  /** Hand-written GLSL instead of nodes. `params` are its uniforms. */
+  code?: MaterialShaderCode;
 }
 
 export const DEFAULT_OPACITY_MASK_CLIP_VALUE = 0.333;
@@ -432,6 +485,7 @@ export function defaultValueForParamType(
     case "vec2":
       return [0, 0, 0, 0];
     case "vec3":
+    case "vec4":
       return [0, 0, 0, 0];
     case "color":
       return [1, 1, 1, 1];
@@ -449,7 +503,7 @@ function normalizeParamType(value: unknown): MaterialParamType {
 }
 
 function normalizeParamScope(value: unknown): MaterialParamScope {
-  return value === "global" ? "global" : "per-material";
+  return value === "global" || value === "effect" ? value : "per-material";
 }
 
 function normalizePerParticleFeed(
@@ -485,12 +539,21 @@ export function coerceParamValue(
   type: MaterialParamType,
   value: unknown,
   fallback: MaterialParamDefault,
+  count?: number,
 ): MaterialParamDefault {
+  if (count !== undefined) {
+    const list = Array.isArray(value) ? value : [];
+    const preset = Array.isArray(fallback) ? fallback : [];
+    return Array.from({ length: count * materialParamChannels(type) }, (_, i) =>
+      numberOr(list[i], numberOr(preset[i], 0)),
+    );
+  }
   switch (type) {
     case "float":
       return numberOr(value, fallback as number);
     case "vec2":
     case "vec3":
+    case "vec4":
     case "color": {
       const fb = (
         Array.isArray(fallback) ? fallback : defaultValueForParamType(type)
@@ -514,11 +577,18 @@ export function normalizeMaterialParam(
   const type = normalizeParamType(source.type);
   const typeDefault = defaultValueForParamType(type);
   const name = safeString(source.name, "Param");
+  const count =
+    typeof source.count === "number" &&
+    source.count >= 1 &&
+    type !== "texture" &&
+    type !== "bool"
+      ? Math.min(1024, Math.floor(source.count))
+      : undefined;
   const param: MaterialParam = {
     name,
     type,
     group: safeString(source.group, fallbackGroup),
-    default: coerceParamValue(type, source.default, typeDefault),
+    default: coerceParamValue(type, source.default, typeDefault, count),
     scope: normalizeParamScope(source.scope),
   };
   if (type === "float") {
@@ -536,6 +606,18 @@ export function normalizeMaterialParam(
   if (typeof source.inputId === "string") param.inputId = source.inputId;
   const builtinRole = normalizeParamBuiltinRole(source.builtinRole, type, name);
   if (builtinRole) param.builtinRole = builtinRole;
+  if (count !== undefined) param.count = count;
+  if (type === "texture") {
+    if (TEXTURE_WRAPS.includes(source.textureWrap))
+      param.textureWrap = source.textureWrap as MaterialTextureWrap;
+    if (source.filter === "linear" || source.filter === "nearest")
+      param.filter = source.filter;
+    if (typeof source.mipmaps === "boolean") param.mipmaps = source.mipmaps;
+    if (typeof source.anisotropy === "number" && source.anisotropy >= 1)
+      param.anisotropy = source.anisotropy;
+    if (typeof source.flipY === "boolean") param.flipY = source.flipY;
+    if (source.srgb === true) param.srgb = true;
+  }
   return param;
 }
 
@@ -718,6 +800,13 @@ export function normalizeShaderGraph(value: unknown): ShaderGraph {
     };
   }
   if (source.builtin === "sprite-master") graph.builtin = "sprite-master";
+  const code = normalizeMaterialShaderCode(source.code);
+  if (code) {
+    graph.code = code;
+    graph.nodes = [];
+    graph.edges = [];
+    graph.outputs = {};
+  }
   return graph;
 }
 
@@ -743,6 +832,7 @@ export function resolveMaterialParamValue(
       param.type,
       instance.paramOverrides[paramName],
       param.default,
+      param.count,
     );
   }
   return param.default;
@@ -841,6 +931,13 @@ export function serializeMaterialParam(
   if (param.perParticle) out.perParticle = true;
   if (param.perParticleFeed) out.perParticleFeed = param.perParticleFeed;
   if (param.builtinRole) out.builtinRole = param.builtinRole;
+  if (param.count !== undefined) out.count = param.count;
+  if (param.textureWrap) out.textureWrap = param.textureWrap;
+  if (param.filter) out.filter = param.filter;
+  if (param.mipmaps !== undefined) out.mipmaps = param.mipmaps;
+  if (param.anisotropy !== undefined) out.anisotropy = param.anisotropy;
+  if (param.flipY !== undefined) out.flipY = param.flipY;
+  if (param.srgb) out.srgb = true;
   return out;
 }
 
@@ -872,6 +969,7 @@ export function serializeShaderGraph(
   if (graph.shadingModel === "lit") out.shadingModel = "lit";
   if (graph.subgraph) out.subgraph = graph.subgraph;
   if (graph.builtin) out.builtin = graph.builtin;
+  if (graph.code) out.code = serializeMaterialShaderCode(graph.code);
   return out;
 }
 

@@ -1,4 +1,4 @@
-import { ShaderMaterial } from "three";
+import { ShaderMaterial, type BufferGeometry } from "three";
 import {
   resolveParticleDepthWrite,
   type ParticleEmitterDefinition,
@@ -16,7 +16,12 @@ import {
   updateThreeUnityTrail,
 } from "./unityTrailGeometry";
 
-import { hideViewMeshes } from "./emitterView";
+import {
+  borrowObjectMesh,
+  emitterAssetGeometry,
+  hideViewMeshes,
+  isMeshAssetEmitter,
+} from "./emitterView";
 import { ThreeParticlePresentation } from "./particlePresentation";
 import { ThreeParticleSampler } from "./particleSampler";
 import {
@@ -30,12 +35,14 @@ import type {
 } from "./rendererState";
 import {
   emptyEmitterDrawResult,
+  exactRenderOrder,
   renderOrderForParticleSortMode,
   updateInstancedParticleOrder,
 } from "./rendererUtils";
 export class ThreeEmitterDrawer {
   private readonly sampler: ThreeParticleSampler;
   private readonly presentation: ThreeParticlePresentation;
+  private readonly objectResult = emptyEmitterDrawResult();
   constructor(private readonly context: ThreeParticleFrameContext) {
     this.sampler = new ThreeParticleSampler(context);
     this.presentation = new ThreeParticlePresentation(context);
@@ -47,6 +54,8 @@ export class ThreeEmitterDrawer {
     emitterIndex: number,
     timeSeconds: number,
   ): ThreeEmitterDrawResult {
+    if (emitter.object)
+      return this.drawObject(view, emitter, state, emitterIndex, timeSeconds);
     if (
       emitter.mode === "mesh" &&
       emitter.mesh.renderMode === "meshAsset" &&
@@ -65,7 +74,8 @@ export class ThreeEmitterDrawer {
       view.materialBlend,
     );
     const materialOwnsBlend = materialBlendOverridesEmitter(effectiveBlend);
-    view.material.depthTest = emitter.render.depthTest;
+    // Shader code and materials of the host own their state.
+    const ownsState = view.hostMaterial || view.code !== null;
     const depthWrite = materialOwnsBlend
       ? true
       : resolveParticleDepthWrite({
@@ -79,9 +89,13 @@ export class ThreeEmitterDrawer {
         });
     const blending = threeBlendingForEffectiveBlend(effectiveBlend);
     const premultiplied = effectiveBlend === "premultiplied";
-    view.material.depthWrite = depthWrite;
-    view.material.blending = blending;
-    view.material.premultipliedAlpha = premultiplied;
+    if (!ownsState) {
+      view.material.depthTest = emitter.render.depthTest;
+      view.material.depthWrite = depthWrite;
+      view.material.blending = blending;
+      view.material.premultipliedAlpha = premultiplied;
+      if (materialOwnsBlend) view.material.transparent = false;
+    }
     view.instanced?.setRenderState(emitter);
     if (!view.trailResolution) {
       view.trailMaterial.depthTest = emitter.render.depthTest;
@@ -90,7 +104,7 @@ export class ThreeEmitterDrawer {
       view.trailMaterial.premultipliedAlpha = premultiplied;
       if (materialOwnsBlend) view.trailMaterial.transparent = false;
     }
-    if (materialOwnsBlend) view.material.transparent = false;
+    this.presentation.beginEmitter(view);
     view.instanced?.updateTime?.(timeSeconds);
     applyThreeLocalSpaceTrailShift(view, emitter, this.context.position);
     const unityTrails =
@@ -131,6 +145,7 @@ export class ThreeEmitterDrawer {
           particleIndex,
           sample,
           this.context.position,
+          view.parent,
         );
       if (!sample?.visible) continue;
       // A carrier can be invisible while feeding an independently shaded trail.
@@ -144,6 +159,7 @@ export class ThreeEmitterDrawer {
       // provably transparent fixed-function surfaces; opaque materials own alpha.
       const surfaceVisible =
         sample.alpha > 0 ||
+        ownsState ||
         view.material instanceof ShaderMaterial ||
         !!this.context.options.renderAdapter ||
         materialOwnsBlend;
@@ -161,7 +177,7 @@ export class ThreeEmitterDrawer {
         instancedDistanceSquaredSum += distanceSquared;
         instancedStartSum += sample.start;
       } else {
-        const mesh = this.presentation.acquireMesh(view, visibleCount);
+        const mesh = this.presentation.acquireMesh(view, emitter, visibleCount);
         this.presentation.applySampleToMesh(
           mesh,
           sample,
@@ -192,20 +208,25 @@ export class ThreeEmitterDrawer {
     // banding applies at emitter granularity via representative (mean)
     // distance/age. Intra-emitter ordering is the instance write order above.
     view.instanced?.setRenderOrder(
-      renderOrderForParticleSortMode(
-        this.context.renderOrder +
-          (this.context.emitterLayerRanks[emitterIndex] ?? emitterIndex),
-        emitter.render.sortMode,
-        visibleCount > 0 ? instancedDistanceSquaredSum / visibleCount : 0,
-        visibleCount > 0 ? instancedStartSum / visibleCount : 0,
+      exactRenderOrder(
+        emitter,
+        renderOrderForParticleSortMode(
+          this.context.renderOrder +
+            (this.context.emitterLayerRanks[emitterIndex] ?? emitterIndex),
+          emitter.render.sortMode,
+          visibleCount > 0 ? instancedDistanceSquaredSum / visibleCount : 0,
+          visibleCount > 0 ? instancedStartSum / visibleCount : 0,
+        ),
       ),
     );
     let trailDrawCalls = 0;
     if (emitter.modules.trails) {
-      if (!view.trailMesh.parent) this.context.root.add(view.trailMesh);
-      view.trailMesh.renderOrder =
+      if (!view.trailMesh.parent) view.parent.add(view.trailMesh);
+      view.trailMesh.renderOrder = exactRenderOrder(
+        emitter,
         this.context.renderOrder +
-        (this.context.emitterLayerRanks[emitterIndex] ?? emitterIndex);
+          (this.context.emitterLayerRanks[emitterIndex] ?? emitterIndex),
+      );
       (unityTrails ? drawThreeUnityTrailView : drawThreeTrailView)(
         view,
         emitter,
@@ -227,5 +248,110 @@ export class ThreeEmitterDrawer {
       instancedDrawCalls: visibleCount > 0 && view.instanced ? 1 : 0,
       legacyParticleDrawCalls: view.instanced ? 0 : visibleCount,
     };
+  }
+
+  /**
+   * Makes the mesh of an object emitter before the object is due, so that a
+   * host can compile it behind its loading screen.
+   */
+  prepareObject(
+    view: ThreeEmitterView,
+    emitter: ParticleEmitterDefinition,
+  ): void {
+    const mesh = this.presentation.acquireMesh(view, emitter, 0);
+    mesh.matrixAutoUpdate = false;
+    mesh.visible = false;
+    this.bindObjectMesh(view, emitter);
+  }
+
+  /**
+   * Takes over the mesh or geometry that is current. False while there is
+   * nothing to draw.
+   */
+  bindObjectMesh(
+    view: ThreeEmitterView,
+    emitter: ParticleEmitterDefinition,
+  ): boolean {
+    const hostMesh = this.context.renderMeshOverrides.get(emitter.id) ?? null;
+    borrowObjectMesh(view, hostMesh);
+    if (hostMesh) return true;
+    const mesh = view.meshes[0]!;
+    let geometry: BufferGeometry | null = view.geometry;
+    if (view.ribbon && emitter.ribbon) geometry = view.ribbon.geometry;
+    else if (!view.ownedGeometry && isMeshAssetEmitter(emitter))
+      geometry =
+        this.context.renderGeometryOverrides.get(emitter.id)?.geometry ??
+        emitterAssetGeometry(emitter, this.context.options);
+    if (!geometry) return false;
+    if (mesh.geometry !== geometry) {
+      mesh.geometry = geometry;
+      view.debugTransform = undefined;
+    }
+    return true;
+  }
+
+  private drawObject(
+    view: ThreeEmitterView,
+    emitter: ParticleEmitterDefinition,
+    state: ParticleEmitterRuntimeState,
+    emitterIndex: number,
+    timeSeconds: number,
+  ): ThreeEmitterDrawResult {
+    const { context, objectResult: result } = this;
+    const shown =
+      state.activeCount > 0 &&
+      this.bindObjectMesh(view, emitter) &&
+      emitter.render.drawParticles;
+    const mesh = view.meshes[0]!;
+    mesh.visible = shown;
+    result.visibleParticles = 0;
+    result.bloomSourceParticles = 0;
+    result.drawCalls = 0;
+    result.legacyParticleDrawCalls = 0;
+    if (state.activeCount === 0) return result;
+    const sample = this.sampler.sampleObject(
+      emitter,
+      state,
+      view.materialFixed,
+      view.materialParticleColorUsage,
+    );
+    context.lightCandidates.addParticle(
+      emitter,
+      state,
+      0,
+      sample,
+      context.position,
+      view.parent,
+    );
+    if (!shown) return result;
+    if (view.ribbon && emitter.ribbon && !view.borrowed)
+      view.ribbon.update(emitter.ribbon, context.camera, view.parent);
+    this.presentation.applySampleToMaterial(
+      mesh,
+      sample,
+      view,
+      emitter,
+      timeSeconds,
+    );
+    mesh.renderOrder = exactRenderOrder(
+      emitter,
+      context.renderOrder +
+        (context.emitterLayerRanks[emitterIndex] ?? emitterIndex),
+    );
+    if (context.captureDebugTransforms)
+      context.debugTransforms.push(
+        this.presentation.objectDebugTransform(
+          mesh,
+          view,
+          emitter,
+          emitterIndex,
+        ),
+      );
+    result.visibleParticles = 1;
+    result.drawCalls = 1;
+    result.legacyParticleDrawCalls = 1;
+    if (sample.emissiveStrength > context.previewBloomThreshold)
+      result.bloomSourceParticles = 1;
+    return result;
   }
 }

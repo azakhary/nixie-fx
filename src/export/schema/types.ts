@@ -90,6 +90,8 @@ export interface VfxExportedEffect {
   sourceEffectFile?: string;
   sourceEffectId: string;
   sourceHash: string;
+  parameters?: ParticleEffectDefinition["parameters"];
+  slots?: ParticleEffectDefinition["slots"];
   emitters: VfxExportedEmitter[];
   assets: VfxAssetRef[];
   support: VfxExportSupport;

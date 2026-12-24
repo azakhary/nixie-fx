@@ -11,6 +11,7 @@ import {
   type VfxAuthoringValidationOptions,
   type VfxValidationResult,
 } from "../runtime/schema/validation";
+import { collectParticleShaderIncludeRefs } from "../runtime/assets/shaderRefs";
 import { collectParticleTextureRefs } from "../runtime/assets/textureRefs";
 import { collectParticleMeshRefs } from "../runtime/assets/meshRefs";
 import { collectPixiVfxMaterialRefs } from "../runtime/pixi/support";
@@ -68,6 +69,7 @@ export function compileVfxEffect(
     normalized,
     options.materialAssetPaths,
     createMaterialGraphProvider(options.validation?.materialGraphs),
+    options.validation?.shaderIncludes,
   );
   const support = createExportSupport(normalized, validation);
   const sourceEffectId = readSourceEffectId(value) ?? normalized.id;
@@ -85,6 +87,8 @@ export function compileVfxEffect(
       : {}),
     sourceEffectId,
     sourceHash,
+    ...(normalized.parameters ? { parameters: normalized.parameters } : {}),
+    ...(normalized.slots ? { slots: normalized.slots } : {}),
     emitters: serializeExportedEmitters(normalized),
     assets,
     support,
@@ -189,17 +193,23 @@ export function collectTextureAssetRefs(
  * Collect every asset the export depends on: texture refs (mainTex is already
  * covered here via the texture-ref walker) plus the material assets themselves
  * (techspec §9, §3.2). Material refs follow texture refs so the manifest lists
- * textures first, then materials, in a deterministic order.
+ * textures first, then materials, meshes and shader includes, in a
+ * deterministic order.
  */
 export function collectExportAssetRefs(
   effect: ParticleEffectDefinition,
   materialAssetPaths?: Readonly<Record<string, string>>,
   materialGraphProvider?: (shaderId: string) => ShaderGraph | undefined,
+  shaderIncludes?: Readonly<Record<string, string>>,
 ): VfxAssetRef[] {
   return [
     ...collectParticleTextureRefs(effect, { materialGraphProvider }),
     ...collectPixiVfxMaterialRefs(effect, materialAssetPaths),
     ...collectParticleMeshRefs(effect),
+    ...collectParticleShaderIncludeRefs(effect, {
+      materialGraphProvider,
+      shaderIncludeProvider: (path) => shaderIncludes?.[path],
+    }),
   ];
 }
 
@@ -321,14 +331,23 @@ function worstSupportStatus(
   return "supported";
 }
 
-function dedupeManifestAssets(
-  assets: readonly VfxAssetRef[],
+/**
+ * One entry per path. Effects number their ids on their own, so two effects can
+ * use one id for different files: the later entry gets a suffix here.
+ */
+export function dedupeManifestAssets(
+  assets: readonly (VfxAssetRef | VfxManifestAssetEntry)[],
 ): VfxManifestAssetEntry[] {
   const byPath = new Map<string, VfxManifestAssetEntry>();
+  const taken = new Set<string>();
   for (const asset of assets) {
     if (byPath.has(asset.path)) continue;
+    let { id } = asset;
+    for (let suffix = 2; taken.has(`${asset.type}:${id}`); suffix++)
+      id = `${asset.id}-${suffix}`;
+    taken.add(`${asset.type}:${id}`);
     byPath.set(asset.path, {
-      id: asset.id,
+      id,
       type: asset.type,
       path: asset.path,
     });

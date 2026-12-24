@@ -13,7 +13,8 @@ import { isRecord, safeString } from "./particleModuleSettingUtils";
  * instance here avoids an `engine → runtime` import cycle (the engine is pure).
  */
 
-export type MaterialParamValue = number | Vec4 | string | boolean;
+/** `number[]` is the flat value of an array param (`MaterialParam.count`). */
+export type MaterialParamValue = number | Vec4 | number[] | string | boolean;
 
 /** The built-in fixed-function shader; the implicit material of a texture-only emitter. */
 export const SPRITE_MASTER_SHADER_ID = "sprite-master";
@@ -60,12 +61,11 @@ export function normalizeMaterialInstance(value: unknown): MaterialInstance {
       paramOverrides[key] = raw;
     } else if (Array.isArray(raw) && raw.every((n) => typeof n === "number")) {
       const v = raw as number[];
-      paramOverrides[key] = [
-        v[0] ?? 0,
-        v[1] ?? 0,
-        v[2] ?? 0,
-        v[3] ?? 0,
-      ] as Vec4;
+      // Longer lists belong to array params, whose count only the graph knows.
+      paramOverrides[key] =
+        v.length > 4
+          ? [...v]
+          : ([v[0] ?? 0, v[1] ?? 0, v[2] ?? 0, v[3] ?? 0] as Vec4);
     }
   }
   return {
@@ -101,7 +101,7 @@ export function cloneMaterialInstance(
 ): MaterialInstance {
   const paramOverrides: Record<string, MaterialParamValue> = {};
   for (const [key, value] of Object.entries(instance.paramOverrides)) {
-    paramOverrides[key] = Array.isArray(value) ? ([...value] as Vec4) : value;
+    paramOverrides[key] = Array.isArray(value) ? [...value] : value;
   }
   return {
     id: instance.id,

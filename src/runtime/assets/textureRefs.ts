@@ -1,6 +1,7 @@
 import type { ParticleEffectDefinition } from "../../engine/particles";
 import {
   resolveEffectiveMainTexPath,
+  resolveMaterialParamValue,
   resolveMaterialTextureNodeBinding,
   type ShaderGraph,
 } from "../schema/materials";
@@ -57,6 +58,14 @@ export function collectMaterialTextureNodePaths(
   >,
 ): string[] {
   const paths = new Set<string>();
+  if (graph.code) {
+    for (const param of graph.params) {
+      if (param.type !== "texture") continue;
+      const path = resolveMaterialParamValue(graph, instance, param.name);
+      if (typeof path === "string" && path) paths.add(path);
+    }
+    return [...paths];
+  }
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]));
   const edgeById = new Map(graph.edges.map((edge) => [edge.id, edge]));
   for (const node of graph.nodes) {

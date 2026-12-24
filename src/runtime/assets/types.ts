@@ -1,6 +1,6 @@
 import type { ParticleMeshAssetRef } from "../../engine/particles";
 
-export type VfxAssetKind = "texture" | "material" | "mesh";
+export type VfxAssetKind = "texture" | "material" | "mesh" | "shaderInclude";
 
 /**
  * V1 game-facing texture reference.
@@ -31,8 +31,19 @@ export interface VfxMaterialAssetRef {
 
 export type VfxMeshAssetRef = ParticleMeshAssetRef;
 
+/** A `.glsl` text file that code materials include by its path from the asset root. */
+export interface VfxShaderIncludeAssetRef {
+  type: "shaderInclude";
+  /** The path itself. */
+  id: string;
+  path: string;
+}
+
 export type VfxAssetRef =
-  VfxTextureAssetRef | VfxMaterialAssetRef | VfxMeshAssetRef;
+  | VfxTextureAssetRef
+  | VfxMaterialAssetRef
+  | VfxMeshAssetRef
+  | VfxShaderIncludeAssetRef;
 
 export interface VfxTextureProvider<TTexture = unknown> {
   preload?(refs: readonly VfxTextureAssetRef[]): Promise<void> | void;

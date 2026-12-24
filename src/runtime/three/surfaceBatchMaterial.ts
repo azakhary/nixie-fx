@@ -5,7 +5,10 @@ import {
   Texture,
   type Mesh,
 } from "three";
-import { isBillboardBatchSource } from "./billboardBatchSources";
+import {
+  isBillboardBatchSource,
+  shaderBatchSource,
+} from "./billboardBatchSources";
 import { threeTextureFrameSource } from "./textureFrames";
 
 export interface SurfaceProgram {
@@ -33,8 +36,10 @@ const cache = new WeakMap<object, CachedSurfaceProgram>();
 let nextProgram = 0;
 /** Only runtime graph shaders and the stock billboard contract are accepted. */
 export function surfaceProgram(mesh: Mesh): SurfaceProgram | null {
-  const m = mesh.material;
-  if (Array.isArray(m) || m.userData.nixieSoftParticles) return null;
+  const drawn = mesh.material;
+  if (Array.isArray(drawn) || drawn.userData.nixieSoftParticles) return null;
+  if (drawn.onBeforeCompile !== Material.prototype.onBeforeCompile) return null;
+  const m = shaderBatchSource(mesh)?.template ?? drawn;
   if (
     m instanceof ShaderMaterial &&
     !isBillboardBatchSource(mesh) &&

@@ -17,6 +17,7 @@ import type {
 } from "../../engine/particles";
 import type { VfxTextureProvider } from "../assets/types";
 import type { ShaderGraph } from "../schema/materials";
+import type { ThreeCodeMaterialHost } from "./codeMaterial";
 
 export type ThreeVfxTextureProvider = VfxTextureProvider<Texture>;
 
@@ -64,7 +65,32 @@ export interface ThreeVfxEmitterRuntimeParameterPatch extends ParticleEmitterRun
   colorOverLifetimeGradient?: Partial<ParticleColorGradientSettings> | null;
 }
 
-export interface ThreeVfxRendererOptions {
+/** Where a material that the host may paint on is used. */
+export interface ThreeVfxMaterialUse {
+  effectId: string;
+  emitterId: string;
+  layer: string;
+  /** Missing for emitters with a plain texture. */
+  shaderId?: string;
+}
+
+/** How effects fit into the scene and the look of the host. */
+export interface ThreeVfxHostOptions {
+  /**
+   * Objects in which emitters with a `render.layer` hang, by its name. Those
+   * without one belong to "effects". Unknown layers stay under the effect.
+   */
+  layers?: Readonly<Record<string, Object3D>>;
+  /**
+   * Called once for each material before it is first drawn, so that the host
+   * can add its own painting through `onBeforeCompile`. Materials that share a
+   * program must get the same source. Materials of the host are left out.
+   */
+  prepareMaterial?(material: Material, use: ThreeVfxMaterialUse): void;
+}
+
+export interface ThreeVfxRendererOptions
+  extends ThreeCodeMaterialHost, ThreeVfxHostOptions {
   /** Host-owned opaque depth integration; call prepare before the host render. */
   softParticles?: import("./softParticles").ThreeSoftParticleDepth;
   /** Explicit drawing adapter. Omit for the legacy WebGL material path. */
@@ -83,7 +109,8 @@ export interface ThreeVfxRendererOptions {
   captureDebugTransforms?: boolean;
 }
 
-export interface ThreeVfxEffectInstanceOptions {
+export interface ThreeVfxEffectInstanceOptions
+  extends ThreeCodeMaterialHost, ThreeVfxHostOptions {
   /** Host-owned opaque depth integration; call prepare before the host render. */
   softParticles?: import("./softParticles").ThreeSoftParticleDepth;
   /** Explicit drawing adapter. Omit for the legacy WebGL material path. */

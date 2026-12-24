@@ -98,6 +98,12 @@ export function createNodeMaterial(
       `${emitter.id}.${trail ? "advanced.trails" : "render"}.material`,
       "Material graph is unavailable; load its .material file.",
     );
+  if (graph?.code)
+    throw new ThreeNodeMaterialError(
+      graph.id,
+      `${emitter.id}.${trail ? "advanced.trails" : "render"}.material`,
+      "Hand-written GLSL draws with WebGLRenderer only.",
+    );
   const artifact = graph && instance ? compileMaterial(graph, instance) : null;
   const materialBlend =
     graph &&

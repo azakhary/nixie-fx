@@ -2,6 +2,9 @@ export * from "./engine/materialInstance";
 export * from "./engine/math";
 export * from "./engine/particleModuleSettings";
 export * from "./engine/particles";
+export * from "./engine/effectParameters";
+export * from "./engine/effectSlots";
+export * from "./engine/emitterRibbon";
 export {
   prepareParticleCurve,
   samplePreparedParticleCurve,
@@ -25,6 +28,7 @@ export {
 export * from "./runtime/assets/assetRedirects";
 export * from "./runtime/assets/meshRefs";
 export * from "./runtime/assets/paths";
+export * from "./runtime/assets/shaderRefs";
 export * from "./runtime/assets/textureRefs";
 export * from "./runtime/assets/types";
 export * from "./runtime/backends";

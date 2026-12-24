@@ -1,15 +1,14 @@
+import { Mesh, type Camera, type Object3D, type Texture } from "three";
 import {
-  Mesh,
-  ShaderMaterial,
-  DoubleSide,
-  type Object3D,
-  type Texture,
-} from "three";
-import { isBillboardBatchSource } from "./billboardBatchSources";
+  batchSourceCount,
+  isBillboardBatchSource,
+  shaderBatchSource,
+} from "./billboardBatchSources";
 import { surfaceProgram, type SurfaceProgram } from "./surfaceBatchMaterial";
 import {
   MAX_SURFACE_PARAMETER_ROWS,
   SurfaceBatchRun,
+  surfacePasses,
   type SurfaceEntry,
 } from "./surfaceBatchRun";
 export interface ThreeSurfaceBatch {
@@ -90,8 +89,13 @@ export class ThreeSurfaceBatcher {
       createdRuns: 0,
     });
   }
+  /**
+   * `camera` puts the particles inside an instanced graph emitter in the exact
+   * order of this view. Without it their distance to the last camera decides.
+   */
   prepare(
     orderedVisibleObjects: readonly Object3D[],
+    camera: Camera | null = null,
   ): readonly ThreeSurfaceBatch[] {
     if (this.destroyed || this.prepared)
       throw Error("Call beginFrame before preparing a surface batch");
@@ -106,7 +110,7 @@ export class ThreeSurfaceBatcher {
       }
       const geometry = object.geometry;
       const position = geometry.getAttribute("position");
-      const count = isBillboardBatchSource(object) ? object.count : 1;
+      const count = batchSourceCount(object);
       if (!position || position.count === 0 || count === 0) continue;
       const first = geometry.drawRange.start;
       const last = Math.min(
@@ -122,10 +126,13 @@ export class ThreeSurfaceBatcher {
       const material = object.material;
       let program =
         !(object as Mesh & { isSkinnedMesh?: boolean }).isSkinnedMesh &&
+        !(object as Mesh & { isBatchedMesh?: boolean }).isBatchedMesh &&
         !object.geometry.morphAttributes.position &&
         object.geometry.groups.length === 0 &&
         (!(object as Mesh & { isInstancedMesh?: boolean }).isInstancedMesh ||
-          isBillboardBatchSource(object))
+          isBillboardBatchSource(object)) &&
+        (!("isInstancedBufferGeometry" in geometry) ||
+          shaderBatchSource(object))
           ? surfaceProgram(object)
           : null;
       if (!program || Array.isArray(material) || !material.visible) {
@@ -189,6 +196,7 @@ export class ThreeSurfaceBatcher {
           vertices = Math.max(vertices, geometry.index.getX(k) + 1);
       } else vertices = last;
       entry.vertices = vertices;
+      shaderBatchSource(object)?.arrange(camera);
       this.pending.push(entry);
       this.pendingRows += count;
     }
@@ -203,10 +211,8 @@ export class ThreeSurfaceBatcher {
       draws = 0,
       sourceDraws = 0;
     for (const { mesh, vertices: liveVertices } of this.pending) {
-      const m = mesh.material as ShaderMaterial,
-        count = isBillboardBatchSource(mesh) ? mesh.count : 1,
-        passes =
-          m.transparent && m.side === DoubleSide && !m.forceSinglePass ? 2 : 1;
+      const count = batchSourceCount(mesh),
+        passes = surfacePasses(mesh);
       vertices += liveVertices * count * passes;
       indices +=
         Math.max(

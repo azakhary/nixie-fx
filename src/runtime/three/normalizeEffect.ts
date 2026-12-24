@@ -15,6 +15,8 @@ export function normalizeThreeVfxEffect(
       id: value.id,
       name: value.name,
       timeline: value.timeline,
+      parameters: value.parameters,
+      slots: value.slots,
       emitters: value.emitters,
     });
   }
@@ -27,6 +29,8 @@ function isExportedEffect(value: unknown): value is {
   name?: string;
   targetProfile?: unknown;
   timeline?: unknown;
+  parameters?: unknown;
+  slots?: unknown;
   emitters?: unknown;
 } {
   return Boolean(

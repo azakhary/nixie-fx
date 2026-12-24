@@ -228,10 +228,15 @@ batch, including opaque material ordering. Use separate batchers for roots drawn
 in separate passes, such as a bloom-only layer. Exclude derived meshes from the
 next input list; never move source objects into the batch root.
 
+Sprites and meshes with a graph material already draw as one instanced call per
+emitter. The batcher merges such emitters with each other; pass the camera as the
+second argument of `prepare(ordered, camera)` to keep the particles inside them in
+painter's order for this view. Without it their distance decides.
+
 This is retained **triangle batching**, not an additional particle simulation or
 GPU mesh instancing. It writes different topologies into shared vertex/index
 buffers and per-particle graph uniforms into a data texture. Runs are capped at 2048 parameter rows;
-oversized stock instanced draws remain on their original path. Original texture
+oversized instanced draws remain on their original path. Original texture
 objects and per-particle parameters remain independent. Transparent double-sided
 materials retain their back/front triangle passes within the batch; neither
 triangle count nor overdraw is reduced. Trail buffers also retain capacity and
@@ -327,6 +332,12 @@ module (Three backend; Pixi reports `advanced.trails.model.unity` and renders
 the Nixie model). See [docs/unity-trails.md](docs/unity-trails.md) for the exact
 rules, `render.drawParticles: false` (Render Mode None) and the related
 Velocity over Lifetime options.
+
+### Shader materials
+
+A `.material` can hold hand-written GLSL, either whole shaders or changes to
+Three's standard material. Three with `WebGLRenderer` only. See
+[docs/shader-materials.md](docs/shader-materials.md).
 
 ### Host motion samplers
 

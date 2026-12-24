@@ -56,7 +56,7 @@ physical iOS/Android and broader visual approval remain pending human review.
 |---|---|---|---|
 | CPU simulation, fixed seed, seek, transforms | Shared | Shared | Shared |
 | Camera-facing particles | Existing quad/batch path | CPU-prepared instanced quads | Same node path |
-| Mesh particles, normals, winding, sorting | Existing mesh path | Instanced geometry | Same node path |
+| Mesh particles, normals, winding, sorting | Existing mesh path; graph and raw code materials instanced | Instanced geometry | Same node path |
 | Authored unlit/lit graphs | GLSL/fixed/bake compiler | TSL graph, Basic/Standard node material | Same TSL graph to GLSL |
 | Parameters, portable subgraphs, time | Existing compiler | Implemented | Implemented |
 | Particle Color and Dynamic Parameters | Existing versioned semantics | Per-instance/ribbon attributes | Same attributes |

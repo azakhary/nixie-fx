@@ -2675,7 +2675,8 @@ function singleBurstEmitter({
   color?: [number, number, number, number];
 } = {}): Record<string, unknown> {
   return {
-    maxParticles: 4,
+    // One particle keeps its own material, whose uniforms the tests read.
+    maxParticles: 1,
     duration: 1,
     loop: false,
     spawn: {

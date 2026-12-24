@@ -1191,3 +1191,90 @@ describe("trail material validation", () => {
     );
   });
 });
+
+describe("what a host drives", () => {
+  const graph = {
+    id: "flow",
+    name: "Flow",
+    params: [
+      { name: "age", type: "float", default: 0, scope: "effect" },
+      { name: "bones", type: "vec3", count: 9, default: [], scope: "effect" },
+      { name: "heat", type: "float", default: 0, scope: "effect" },
+    ],
+    code: {
+      version: 1,
+      base: "raw",
+      common: "",
+      vertex: "void main() { gl_Position = vec4(position, 1.); }",
+      fragment: "void main() { gl_FragColor = vec4(age + heat + bones[0].x); }",
+    },
+  };
+  const check = (effect: Record<string, unknown>) =>
+    validateVfxAuthoringEffect(
+      { id: "show", targetProfile: "three-world-3d", ...effect },
+      { materialGraphs: { flow: graph } },
+    );
+
+  it("accepts parameters, slots, objects and ribbons that fit", () => {
+    const result = check({
+      parameters: [
+        { name: "age", type: "float", default: 500000, min: -900000 },
+        { name: "bones", type: "vec3", count: 9, default: 0 },
+        { name: "heat", type: "float", default: 0 },
+      ],
+      slots: [{ id: "Body" }],
+      emitters: [
+        {
+          id: "cut",
+          object: true,
+          ribbon: {},
+          render: {
+            slot: "Body",
+            layer: "world",
+            castShadow: true,
+            material: { id: "m", shaderId: "flow" },
+          },
+        },
+      ],
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("names what does not fit", () => {
+    const result = check({
+      parameters: [
+        { name: "age", type: "vec2", default: [0, 0] },
+        { name: "bones", type: "vec3", count: 4 },
+        { name: "2nd", type: "float" },
+        { name: "age", type: "float" },
+        { name: "odd", type: "matrix" },
+        { name: "many", type: "float", count: 9999 },
+      ],
+      slots: [{ id: "body" }, { id: "body" }, {}],
+      emitters: [
+        {
+          id: "cut",
+          object: true,
+          render: { slot: "hand", material: { id: "m", shaderId: "flow" } },
+        },
+        { id: "sparks", ribbon: {} },
+      ],
+    });
+    expect(result.blockers.map((item) => `${item.code} ${item.path}`)).toEqual([
+      "effect-parameter parameters.2.name",
+      "effect-parameter parameters.3.name",
+      "effect-parameter parameters.4.type",
+      "effect-parameter parameters.5.count",
+      "effect-slot slots.1.id",
+      "effect-slot slots.2.id",
+      "effect-slot emitters.0.render.slot",
+      "effect-parameter emitters.0.render.material",
+      "effect-parameter emitters.0.render.material",
+      "object-emitter emitters.1.ribbon",
+    ]);
+    expect(
+      result.warnings.filter((item) => item.message.includes('"heat"')),
+    ).toHaveLength(1);
+  });
+});

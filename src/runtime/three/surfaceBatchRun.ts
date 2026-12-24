@@ -19,7 +19,11 @@ import {
   type Texture,
   type InstancedMesh,
 } from "three";
-import { isBillboardBatchSource } from "./billboardBatchSources";
+import {
+  batchSourceCount,
+  isBillboardBatchSource,
+  shaderBatchSource,
+} from "./billboardBatchSources";
 import {
   compileSurfacePrograms,
   type SurfaceProgram,
@@ -34,6 +38,18 @@ export const MAX_SURFACE_PARAMETER_ROWS = 2048;
 const VERTEX = `attribute vec4 nfxColor;attribute float nfxProgram;attribute highp float nfxDraw;attribute float nfxFace;attribute vec4 nfxDynamic;
 varying vec2 vUV;varying vec4 vNfxColor;varying float vNfxProgram;varying highp float vNfxDraw;varying float vNfxFace;varying vec4 vNfxDynamic;
 void main(){vUV=uv;vNfxColor=nfxColor;vNfxProgram=nfxProgram;vNfxDraw=nfxDraw;vNfxFace=nfxFace;vNfxDynamic=nfxDynamic;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`;
+/** Three draws a transparent double sided mesh back faces first, in two passes. */
+export function surfacePasses(mesh: Mesh): number {
+  const material = mesh.material as ShaderMaterial | MeshBasicMaterial;
+  return (
+    shaderBatchSource(mesh)?.passes() ??
+    (material.transparent &&
+    material.side === DoubleSide &&
+    !material.forceSinglePass
+      ? 2
+      : 1)
+  );
+}
 /** A retained indexed surface stream. Different source topology needs no extra draw. */
 export class SurfaceBatchRun {
   readonly mesh: Mesh<BufferGeometry, ShaderMaterial>;
@@ -137,8 +153,11 @@ export class SurfaceBatchRun {
         color = geometry.getAttribute("color"),
         dynamic = geometry.getAttribute("trailDynamicParams"),
         srcIndex = geometry.index;
-      const count = isBillboardBatchSource(mesh) ? mesh.count : 1,
-        material = mesh.material as ShaderMaterial | MeshBasicMaterial;
+      const count = batchSourceCount(mesh),
+        shaderSource = shaderBatchSource(mesh),
+        passes = surfacePasses(mesh),
+        material = (shaderSource?.template ?? mesh.material) as
+          ShaderMaterial | MeshBasicMaterial;
       const start = geometry.drawRange.start,
         end = Math.min(
           start + geometry.drawRange.count,
@@ -149,6 +168,9 @@ export class SurfaceBatchRun {
         this.transform.multiplyMatrices(this.inverseParent, mesh.matrixWorld);
         if (isBillboardBatchSource(mesh)) {
           (mesh as InstancedMesh).getMatrixAt(particle, this.instance);
+          this.transform.multiply(this.instance);
+        } else if (shaderSource) {
+          shaderSource.load(particle, this.instance);
           this.transform.multiply(this.instance);
         }
         const mirrored = this.transform.determinant() < 0 ? -1 : 1;
@@ -196,12 +218,6 @@ export class SurfaceBatchRun {
         if (map?.matrixAutoUpdate) map.updateMatrix();
         // Match Three's back-then-front transparent DoubleSide submission, within
         // one indexed stream. The face tag discards the opposite face in each copy.
-        const passes =
-          material.transparent &&
-          material.side === DoubleSide &&
-          !material.forceSinglePass
-            ? 2
-            : 1;
         for (let pass = 0; pass < passes; pass++) {
           const base = vertex;
           const face =

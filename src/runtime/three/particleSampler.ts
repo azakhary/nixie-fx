@@ -44,6 +44,7 @@ import {
   clamp,
   normalizeOr,
 } from "./rendererUtils";
+const WHITE = [1, 1, 1, 1] as const;
 export class ThreeParticleSampler {
   private readonly motionScratch: ParticleMotionResult = {
     position: [0, 0, 0],
@@ -103,7 +104,6 @@ export class ThreeParticleSampler {
     textureFrameIndex: 0,
   };
 
-  private readonly scratchColor = new Color();
   private readonly scratchAlignmentAxis = new Vector3();
   constructor(private readonly context: ThreeParticleFrameContext) {}
   sampleParticle(
@@ -205,81 +205,15 @@ export class ThreeParticleSampler {
       ageSeconds,
       particleRotationBySpeedOffset(emitter, speed, ageSeconds, seed, loopAge),
     );
-    const initColor = sampleInitialParticleColorInto(
-      emitter.initializeParticle.color,
-      seed,
+    this.sampleColor(
+      emitter,
       normalizedAge,
       loopAge,
-      this.initialColorScratch,
-      this.secondaryColorScratch,
+      seed,
+      speed,
+      materialFixed,
+      particleColorUsage,
     );
-    const intensity = Math.max(
-      0,
-      sampleParticleScalarValue(
-        emitter.initializeParticle.color.intensity,
-        normalizedAge,
-        seed,
-        loopAge,
-      ),
-    );
-    const drawParameters = this.context.emitterDrawParameters.get(emitter.id);
-    const overLife = drawParameters?.colorOverLifetimeGradient
-      ? sampleGradientOverrideColor(
-          drawParameters.colorOverLifetimeGradient,
-          normalizedAge,
-          this.moduleColorScratch,
-        )
-      : !emitter.modules.colorBySpeed && !emitter.modules.lights
-        ? sampleSimpleParticleModuleColor(
-            emitter,
-            normalizedAge,
-            this.moduleColorScratch,
-          )
-        : sampleParticleModuleColor(
-            emitter,
-            normalizedAge,
-            speed,
-            seed,
-            undefined,
-            loopAge,
-          );
-    const materialTint = materialFixed?.tint ?? [1, 1, 1, 1];
-    const materialEmissive = materialFixed
-      ? 1 + Math.max(0, materialFixed.emissive)
-      : 1;
-    const materialOpacity = materialFixed?.opacity ?? 1;
-    const emitterR = particleColorUsage.rgb
-      ? initColor[0] * intensity * overLife[0]
-      : 1;
-    const emitterG = particleColorUsage.rgb
-      ? initColor[1] * intensity * overLife[1]
-      : 1;
-    const emitterB = particleColorUsage.rgb
-      ? initColor[2] * intensity * overLife[2]
-      : 1;
-    const emitterA = particleColorUsage.alpha ? initColor[3] * overLife[3] : 1;
-    const hdrColor = this.hdrColorScratch;
-    hdrColor[0] = Math.max(0, emitterR * materialTint[0] * materialEmissive);
-    hdrColor[1] = Math.max(0, emitterG * materialTint[1] * materialEmissive);
-    hdrColor[2] = Math.max(0, emitterB * materialTint[2] * materialEmissive);
-    const renderColor = this.context.previewBloomEnabled
-      ? encodePreviewBloomHdrColor(
-          hdrColor,
-          this.context.previewBloomThreshold,
-          this.context.previewExposureStops,
-        )
-      : toneMapPreviewHdrColorInto(
-          hdrColor,
-          this.context.previewExposureStops,
-          this.renderColorScratch,
-        );
-    const color = this.scratchColor.setRGB(
-      renderColor[0],
-      renderColor[1],
-      renderColor[2],
-      SRGBColorSpace,
-    );
-    const alpha = clamp(emitterA * materialTint[3] * materialOpacity, 0, 1);
     let alignmentVelocity: Vec3 = velocity;
     let alignmentSpeed = speed;
     if (alignToVelocity) {
@@ -341,32 +275,15 @@ export class ThreeParticleSampler {
       (localSpace && emitter.render.alignAxis === "screen"
         ? (emitter.spawn.rotation[2] * Math.PI) / 180
         : 0);
-    // Authored color is independent of preview exposure and shader output.
-    sample.lightColor[0] = initColor[0] * intensity * overLife[0];
-    sample.lightColor[1] = initColor[1] * intensity * overLife[1];
-    sample.lightColor[2] = initColor[2] * intensity * overLife[2];
-    sample.lightColor[3] = initColor[3] * overLife[3];
-    sample.color.copy(color);
-    sample.shaderColor[0] = renderColor[0];
-    sample.shaderColor[1] = renderColor[1];
-    sample.shaderColor[2] = renderColor[2];
-    sample.alpha = alpha;
-    // Preserve pre-material color for independently shaded trails.
-    if (emitter.modules.trails && emitter.advanced.trails.material) {
-      sample.trailColor[0] = initColor[0] * intensity * overLife[0];
-      sample.trailColor[1] = initColor[1] * intensity * overLife[1];
-      sample.trailColor[2] = initColor[2] * intensity * overLife[2];
-      sample.trailColor[3] = initColor[3] * overLife[3];
-    }
     sample.alignmentAxis.copy(alignmentAxis);
     sample.normal.copy(alignmentAxis);
-    sample.emissiveStrength = Math.max(hdrColor[0], hdrColor[1], hdrColor[2]);
     sample.textureFrameIndex = selectThreeTextureFrameIndex(
       emitter,
       normalizedAge,
       seed,
       loopAge,
     );
+    const drawParameters = this.context.emitterDrawParameters.get(emitter.id);
     if (drawParameters) {
       let sizeScale = drawParameters.sizeMultiplier;
       if (drawParameters.sizeMultiplierValue) {
@@ -382,17 +299,171 @@ export class ThreeParticleSampler {
       sample.width *= sizeScale;
       sample.height *= sizeScale;
       sample.depthScale *= sizeScale;
-      const tint = drawParameters.colorTint;
-      sample.color.r *= tint[0];
-      sample.color.g *= tint[1];
-      sample.color.b *= tint[2];
-      sample.shaderColor[0] *= tint[0];
-      sample.shaderColor[1] *= tint[1];
-      sample.shaderColor[2] *= tint[2];
-      sample.alpha *= tint[3];
-      for (let channel = 0; channel < 4; channel++)
-        sample.trailColor[channel] *= tint[channel]!;
     }
+    return sample;
+  }
+
+  /** Fills in everything about the colour of the sample. */
+  private sampleColor(
+    emitter: ParticleEmitterDefinition,
+    normalizedAge: number,
+    loopAge: number,
+    seed: number,
+    speed: number,
+    materialFixed: MaterialFixedDescriptor | null,
+    particleColorUsage: { rgb: boolean; alpha: boolean },
+  ): void {
+    const initColor = sampleInitialParticleColorInto(
+      emitter.initializeParticle.color,
+      seed,
+      normalizedAge,
+      loopAge,
+      this.initialColorScratch,
+      this.secondaryColorScratch,
+    );
+    const intensity = Math.max(
+      0,
+      sampleParticleScalarValue(
+        emitter.initializeParticle.color.intensity,
+        normalizedAge,
+        seed,
+        loopAge,
+      ),
+    );
+    const drawParameters = this.context.emitterDrawParameters.get(emitter.id);
+    const overLife = drawParameters?.colorOverLifetimeGradient
+      ? sampleGradientOverrideColor(
+          drawParameters.colorOverLifetimeGradient,
+          normalizedAge,
+          this.moduleColorScratch,
+        )
+      : !emitter.modules.colorBySpeed && !emitter.modules.lights
+        ? sampleSimpleParticleModuleColor(
+            emitter,
+            normalizedAge,
+            this.moduleColorScratch,
+          )
+        : sampleParticleModuleColor(
+            emitter,
+            normalizedAge,
+            speed,
+            seed,
+            undefined,
+            loopAge,
+          );
+    const materialTint = materialFixed?.tint ?? WHITE;
+    const materialEmissive = materialFixed
+      ? 1 + Math.max(0, materialFixed.emissive)
+      : 1;
+    const materialOpacity = materialFixed?.opacity ?? 1;
+    const emitterR = particleColorUsage.rgb
+      ? initColor[0] * intensity * overLife[0]
+      : 1;
+    const emitterG = particleColorUsage.rgb
+      ? initColor[1] * intensity * overLife[1]
+      : 1;
+    const emitterB = particleColorUsage.rgb
+      ? initColor[2] * intensity * overLife[2]
+      : 1;
+    const emitterA = particleColorUsage.alpha ? initColor[3] * overLife[3] : 1;
+    const hdrColor = this.hdrColorScratch;
+    hdrColor[0] = Math.max(0, emitterR * materialTint[0] * materialEmissive);
+    hdrColor[1] = Math.max(0, emitterG * materialTint[1] * materialEmissive);
+    hdrColor[2] = Math.max(0, emitterB * materialTint[2] * materialEmissive);
+    const renderColor = this.context.previewBloomEnabled
+      ? encodePreviewBloomHdrColor(
+          hdrColor,
+          this.context.previewBloomThreshold,
+          this.context.previewExposureStops,
+        )
+      : toneMapPreviewHdrColorInto(
+          hdrColor,
+          this.context.previewExposureStops,
+          this.renderColorScratch,
+        );
+    this.sampleScratch.color.setRGB(
+      renderColor[0],
+      renderColor[1],
+      renderColor[2],
+      SRGBColorSpace,
+    );
+    const alpha = clamp(emitterA * materialTint[3] * materialOpacity, 0, 1);
+    const sample = this.sampleScratch;
+    // Authored color is independent of preview exposure and shader output.
+    sample.lightColor[0] = initColor[0] * intensity * overLife[0];
+    sample.lightColor[1] = initColor[1] * intensity * overLife[1];
+    sample.lightColor[2] = initColor[2] * intensity * overLife[2];
+    sample.lightColor[3] = initColor[3] * overLife[3];
+    sample.shaderColor[0] = renderColor[0];
+    sample.shaderColor[1] = renderColor[1];
+    sample.shaderColor[2] = renderColor[2];
+    sample.alpha = alpha;
+    // Preserve pre-material color for independently shaded trails.
+    if (emitter.modules.trails && emitter.advanced.trails.material) {
+      sample.trailColor[0] = initColor[0] * intensity * overLife[0];
+      sample.trailColor[1] = initColor[1] * intensity * overLife[1];
+      sample.trailColor[2] = initColor[2] * intensity * overLife[2];
+      sample.trailColor[3] = initColor[3] * overLife[3];
+    }
+    sample.emissiveStrength = Math.max(hdrColor[0], hdrColor[1], hdrColor[2]);
+    if (!drawParameters) return;
+    const tint = drawParameters.colorTint;
+    sample.color.r *= tint[0];
+    sample.color.g *= tint[1];
+    sample.color.b *= tint[2];
+    sample.shaderColor[0] *= tint[0];
+    sample.shaderColor[1] *= tint[1];
+    sample.shaderColor[2] *= tint[2];
+    sample.alpha *= tint[3];
+    for (let channel = 0; channel < 4; channel++)
+      sample.trailColor[channel] *= tint[channel]!;
+  }
+
+  /**
+   * The one particle of an object emitter: its age and its colour. It has no
+   * motion, size or rotation, because the mesh stands where its parent stands.
+   */
+  sampleObject(
+    emitter: ParticleEmitterDefinition,
+    state: ParticleEmitterRuntimeState,
+    materialFixed: MaterialFixedDescriptor | null,
+    particleColorUsage: { rgb: boolean; alpha: boolean },
+  ): ParticleSample {
+    const lifetime = Math.max(0.001, emitter.duration);
+    const age = clamp(state.age / lifetime, 0, 1);
+    const seed = state.instanceData[8]!;
+    const sample = this.sampleScratch;
+    this.sampleColor(
+      emitter,
+      age,
+      age,
+      seed,
+      0,
+      materialFixed,
+      particleColorUsage,
+    );
+    sample.visible = true;
+    sample.particleId = state.particleIds[0]!;
+    sample.generation = state.generation;
+    sample.lifetime = lifetime;
+    sample.normalizedAge = sample.loopAge = age;
+    sample.start = state.instanceData[3]!;
+    sample.seed = seed;
+    sample.speed = 0;
+    sample.width = sample.height = sample.depthScale = 1;
+    for (let axis = 0; axis < 3; axis++) {
+      sample.position[axis] = this.context.position[axis]!;
+      sample.velocity[axis] = sample.rotation[axis] = 0;
+    }
+    sample.depth = sample.position[2];
+    sample.normal.copy(DEFAULT_NORMAL);
+    sample.alignmentAxis.copy(DEFAULT_UP);
+    sample.textureFrameIndex = selectThreeTextureFrameIndex(
+      emitter,
+      age,
+      seed,
+      age,
+    );
     return sample;
   }
 

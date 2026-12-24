@@ -1,4 +1,4 @@
-import type { BufferGeometry, Color, InstancedMesh, Matrix4 } from "three";
+import type { BufferGeometry, Color, Matrix4, Mesh } from "three";
 import type { ParticleEmitterDefinition } from "../../engine/particles";
 import type { ThreeEmitterMaterialResolution } from "./materialAdapter";
 import type { ParticleSample } from "./rendererState";
@@ -6,7 +6,8 @@ import type { ThreeVfxEffectInstanceOptions } from "./types";
 
 /** Draw-only extension; simulation, sample preparation and light candidates stay shared. */
 export interface ThreeVfxInstancedView {
-  readonly mesh: InstancedMesh;
+  /** An InstancedMesh, or a mesh that counts its particles the same way. */
+  readonly mesh: Mesh & { count: number };
   setRenderState(emitter: ParticleEmitterDefinition): void;
   write(
     index: number,

@@ -30,6 +30,19 @@ import {
   type MaterialInstance,
 } from "./materialInstance";
 export type { MaterialInstance } from "./materialInstance";
+import {
+  normalizeEffectParameters,
+  type VfxEffectParameter,
+} from "./effectParameters";
+import {
+  normalizeEffectSlots,
+  normalizeHostName,
+  type VfxEffectSlot,
+} from "./effectSlots";
+import {
+  normalizeParticleRibbon,
+  type ParticleRibbonSettings,
+} from "./emitterRibbon";
 import type { ParticleMotionSampler } from "./particleMotionSampler";
 export type { ParticleMotionSampler } from "./particleMotionSampler";
 import {
@@ -399,7 +412,18 @@ export interface ParticleRenderSettings {
    * uses the texture branch (the implicit built-in "Sprite Master" material).
    */
   material: MaterialInstance | null;
+  /** The slot of the effect in which the emitter stands. */
+  slot?: string;
+  /** The layer of the host that draws it; missing means "effects". */
+  layer?: string;
+  castShadow?: true;
+  receiveShadow?: true;
+  /** An exact render order, in place of the one from layer order and sorting. */
+  renderOrder?: number;
 }
+
+/** The layer of emitters that name none. */
+export const DEFAULT_EFFECT_LAYER = "effects";
 
 export interface ParticleBillboardSettings {
   shape: ParticleBillboardShape;
@@ -498,6 +522,13 @@ export interface ParticleEmitterDefinition {
   enabled: boolean;
   mode: ParticleEmitterMode;
   maxParticles: number;
+  /**
+   * One object for the whole duration: a single particle at the place of the
+   * emitter's slot or effect, never moved, sized or spawned by the simulation.
+   */
+  object?: true;
+  /** Draws an object emitter as a strip along a curve. */
+  ribbon?: ParticleRibbonSettings;
   simulation?: ParticleSimulationSettings;
   duration: number;
   loop: boolean;
@@ -524,6 +555,10 @@ export interface ParticleEffectDefinition {
   id: string;
   name: string;
   timeline: ParticleEffectTimelineDefinition;
+  /** Values that materials read and the host may drive. */
+  parameters?: VfxEffectParameter[];
+  /** Places that the host moves. */
+  slots?: VfxEffectSlot[];
   emitters: ParticleEmitterDefinition[];
 }
 
@@ -1119,6 +1154,8 @@ export function normalizeParticleEffect(
   );
   const timeline = normalizeEffectTimeline(source.timeline, emitters);
   applyLegacyTimelineGrouping(source.timeline, emitters, timeline);
+  const parameters = normalizeEffectParameters(source.parameters);
+  const slots = normalizeEffectSlots(source.slots);
   return {
     app: "vfx-editor",
     kind: "particle-effect",
@@ -1127,6 +1164,8 @@ export function normalizeParticleEffect(
     id: safeId(source.id, "particle-effect"),
     name: safeString(source.name, "Particle Effect"),
     timeline,
+    ...(parameters.length ? { parameters } : {}),
+    ...(slots.length ? { slots } : {}),
     emitters,
   };
 }
@@ -1289,18 +1328,25 @@ function normalizeEmitter(
 ): ParticleEmitterDefinition {
   const source = isRecord(value) ? value : {};
   const fallback = DEFAULT_EMITTER;
-  const simulation = normalizeParticleSimulation(source.simulation);
+  const object = source.object === true;
+  const ribbon = object ? normalizeParticleRibbon(source.ribbon) : undefined;
+  const simulation = object
+    ? undefined
+    : normalizeParticleSimulation(source.simulation);
   const spawn = normalizeSpawn(source.spawn, simulation?.target === "gpu");
   return {
     id: safeId(source.id, `emitter-${index + 1}`),
     name: safeString(source.name, `Emitter ${index + 1}`),
     enabled: source.enabled !== false,
     mode: source.mode === "mesh" ? "mesh" : "billboard",
+    ...(object ? { object } : {}),
+    ...(ribbon ? { ribbon } : {}),
     ...(simulation ? { simulation } : {}),
     // Preserve invalid GPU requests so resolution can block with an explanation;
     // silently clamping here would erase the authored quality requirement.
-    maxParticles:
-      simulation?.target === "gpu"
+    maxParticles: object
+      ? 1
+      : simulation?.target === "gpu"
         ? typeof source.maxParticles === "number"
           ? source.maxParticles
           : fallback.maxParticles
@@ -1316,7 +1362,8 @@ function normalizeEmitter(
       0.05,
       EFFECT_TIMELINE_DURATION_MAX,
     ),
-    loop: source.loop !== false,
+    // An object lives once unless it is told to repeat.
+    loop: object ? source.loop === true : source.loop !== false,
     timeline: normalizeEmitterTimeline(source.timeline),
     modules: normalizeEmitterModules(source.modules, FULL_EMITTER_MODULES),
     ...(isRecord(source.lightEmission) && source.lightEmission.version === 1
@@ -1800,6 +1847,8 @@ function normalizeRender(
     legacyAlignment,
     hasExplicitAlignAxis,
   );
+  const slot = normalizeHostName(source.slot);
+  const layer = normalizeHostName(source.layer);
   return {
     blend:
       typeof source.blend === "string" &&
@@ -1827,6 +1876,14 @@ function normalizeRender(
         ? source.texture.trim()
         : null,
     material: normalizeOptionalMaterialInstance(source.material),
+    ...(slot ? { slot } : {}),
+    ...(layer && layer !== DEFAULT_EFFECT_LAYER ? { layer } : {}),
+    ...(source.castShadow === true ? { castShadow: true } : {}),
+    ...(source.receiveShadow === true ? { receiveShadow: true } : {}),
+    ...(typeof source.renderOrder === "number" &&
+    Number.isFinite(source.renderOrder)
+      ? { renderOrder: source.renderOrder }
+      : {}),
   };
 }
 
@@ -3065,6 +3122,11 @@ export class ParticleEffectRunner {
     return this.active;
   }
 
+  /** Nothing here is simulated: every time can be shown without a way there. */
+  get isTimeless(): boolean {
+    return this.effect.emitters.every((e) => e.object || !e.enabled);
+  }
+
   get runtimeParameters(): Readonly<ParticleEffectRuntimeParameters> {
     return this.runtimeParameterValues;
   }
@@ -3076,18 +3138,27 @@ export class ParticleEffectRunner {
     seed = 0x7f4a7c15,
   ): void {
     this.effectDefinition.replace(cpuParticleDefinition(effect));
-    this.position[0] = position[0];
-    this.position[1] = position[1];
-    this.position[2] = position[2];
+    this.resizeStates();
+    this.refreshCapacity();
+    this.rewind(position, timeSeconds, seed);
+  }
+
+  /** Starts over with the definition that is already here. */
+  rewind(position: Vec3, timeSeconds: number, seed = 0x7f4a7c15): void {
+    this.setPosition(position);
     this.startedAt = timeSeconds;
     this.lastTimeSeconds = timeSeconds;
     this.active = true;
     this.emissionAllowed = true;
     this.clearFrameEvents();
     this.rng.reset(seed ^ hashString(this.effect.id));
-    this.resizeStates();
     for (const state of this.states) state.reset();
-    this.refreshCapacity();
+    // An object that starts at once is there before the first update.
+    for (let i = 0; i < this.states.length; i++) {
+      const emitter = this.effect.emitters[i]!;
+      if (emitter.object && emitter.enabled)
+        this.placeObject(emitter, this.states[i]!, timeSeconds);
+    }
   }
 
   setPosition(position: Vec3): void {
@@ -3216,7 +3287,7 @@ export class ParticleEffectRunner {
     if (index < 0) return 0;
     const emitter = this.effect.emitters[index];
     const state = this.states[index];
-    if (!emitter || !state || !emitter.enabled) return 0;
+    if (!emitter || !state || !emitter.enabled || emitter.object) return 0;
     const count = Math.max(1, Math.floor(numberOr(options.count, 1)));
     const before = state.activeCount;
     const savedX = this.position[0];
@@ -3252,6 +3323,16 @@ export class ParticleEffectRunner {
       const state = this.states[i]!;
       state.emittedLastFrame = 0;
       state.uploadBytesLastFrame = 0;
+      if (emitter.object) {
+        if (!emitter.enabled) {
+          state.activeCount = 0;
+          continue;
+        }
+        const waits = this.placeObject(emitter, state, timeSeconds);
+        if (waits && this.emissionAllowed) allEmittersDone = false;
+        anyAlive = anyAlive || state.activeCount > 0;
+        continue;
+      }
       this.recordParticleFrameEvents(emitter, state, i, dt, timeSeconds);
       state.compact(timeSeconds, (particleIndex, deathTimeSeconds) =>
         this.recordParticleDeathEvent(
@@ -3297,6 +3378,40 @@ export class ParticleEffectRunner {
       return false;
     }
     return true;
+  }
+
+  /**
+   * Whether the one particle of an object emitter lives at this time. It
+   * follows from the time alone, so any clock may drive it. True while the
+   * object has yet to begin.
+   */
+  private placeObject(
+    emitter: ParticleEmitterDefinition,
+    state: ParticleEmitterRuntimeState,
+    timeSeconds: number,
+  ): boolean {
+    const begin = this.startedAt + Math.max(0, emitter.timeline.start);
+    const age = timeSeconds - begin;
+    const duration = Math.max(0.001, emitter.duration);
+    const cycle = emitter.loop ? Math.floor(age / duration) : 0;
+    const alive =
+      age >= 0 &&
+      (emitter.loop || age <= duration) &&
+      // Told to finish, it completes the cycle it is in.
+      (this.emissionAllowed || state.loopIndex === cycle);
+    state.age = age < 0 ? age : age - cycle * duration;
+    state.activeCount = alive ? 1 : 0;
+    if (!alive) return age < 0;
+    if (state.loopIndex !== cycle) {
+      state.loopIndex = cycle;
+      state.emittedLastFrame = 1;
+      state.assignParticleId(0);
+      // Never from the shared dice: particles beside it must fall as before.
+      state.instanceData[8] = 0.5;
+    }
+    state.instanceData[3] = begin + cycle * duration;
+    state.instanceData[7] = duration;
+    return false;
   }
 
   private advanceEmitterWithoutEmission(

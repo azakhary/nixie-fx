@@ -17,6 +17,8 @@ export class ThreeEffectLightCandidates {
   readonly stats = { invalidRanges: 0 };
   private readonly instanceId = createVfxLightInstanceId();
   private readonly candidates: VfxLightCandidate[] = [];
+  /** The object in whose space each candidate stands. */
+  private readonly places: Object3D[] = [];
   private readonly worldCandidates: VfxLightCandidate[] = [];
   private readonly scratchWorld = new Vector3();
   private particleCutoff = Infinity;
@@ -24,6 +26,7 @@ export class ThreeEffectLightCandidates {
 
   clear(): void {
     this.candidates.length = 0;
+    this.places.length = 0;
     this.stats.invalidRanges = 0;
   }
 
@@ -36,11 +39,17 @@ export class ThreeEffectLightCandidates {
       if ((node as Scene).isScene) attachedToScene = true;
     }
     if (!attachedToScene) return this.worldCandidates;
-    this.root.updateWorldMatrix(true, false);
-    for (const candidate of this.candidates) {
+    let place: Object3D | null = null;
+    for (let i = 0; i < this.candidates.length; i++) {
+      const candidate = this.candidates[i]!;
+      if (place !== this.places[i]) {
+        place = this.places[i]!;
+        place.updateWorldMatrix(true, false);
+      }
+      if (!place.visible) continue;
       this.scratchWorld
         .fromArray(candidate.position)
-        .applyMatrix4(this.root.matrixWorld);
+        .applyMatrix4(place.matrixWorld);
       this.worldCandidates.push({
         ...candidate,
         position: this.scratchWorld.toArray(),
@@ -54,6 +63,7 @@ export class ThreeEffectLightCandidates {
     state: ParticleEmitterRuntimeState,
     timeSeconds: number,
     active: boolean,
+    place: Object3D = this.root,
   ): void {
     const light = emitter.lightEmission;
     this.particleCutoff = Infinity;
@@ -87,8 +97,14 @@ export class ThreeEffectLightCandidates {
         undefined,
         this.stats,
       );
-      if (candidate) this.candidates.push(candidate);
+      this.add(candidate, place);
     }
+  }
+
+  private add(candidate: VfxLightCandidate | null, place: Object3D): void {
+    if (!candidate) return;
+    this.candidates.push(candidate);
+    this.places.push(place);
   }
 
   addParticle(
@@ -97,6 +113,7 @@ export class ThreeEffectLightCandidates {
     particleIndex: number,
     sample: ParticleSample,
     position: Vec3,
+    place: Object3D = this.root,
   ): void {
     if (
       emitter.lightEmission?.enabled !== false &&
@@ -117,7 +134,7 @@ export class ThreeEffectLightCandidates {
         sample.lightColor,
         this.stats,
       );
-      if (candidate) this.candidates.push(candidate);
+      this.add(candidate, place);
     }
   }
 }

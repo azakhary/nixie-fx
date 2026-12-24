@@ -6,6 +6,8 @@ import {
   Texture,
   Vector3,
   type Camera,
+  type Material,
+  type Object3D,
 } from "three";
 import type { Vec3 } from "../../engine/math";
 import {
@@ -13,6 +15,7 @@ import {
   type CompiledParticleScalarValue,
   type ParticleColorGradientSettings,
   type ParticleEffectDefinition,
+  type ParticleEmitterDefinition,
 } from "../../engine/particles";
 import type { MaterialFixedDescriptor } from "../materials/artifact";
 import { type MaterialBlend } from "../schema/materials";
@@ -25,6 +28,9 @@ import type {
   ThreeVfxParticleDebugTransform,
 } from "./types";
 
+import type { ThreeCodeMaterialBinding } from "./codeMaterial";
+import type { ThreeEffectAnchor, ThreeEffectSlots } from "./effectSlots";
+import type { ThreeRibbonGeometry } from "./ribbonGeometry";
 import type { ThreeEffectLightCandidates } from "./effectLightCandidates";
 
 export interface ThreeEmitterDrawParameters {
@@ -36,6 +42,20 @@ export interface ThreeEmitterDrawParameters {
 }
 
 export interface ThreeEmitterView extends ThreeTrailView {
+  /** The effect root, or the anchor. All objects of the emitter hang here. */
+  parent: Object3D;
+  /** For emitters in a slot or in a layer of the host. */
+  anchor: ThreeEffectAnchor | null;
+  /** The strip of an object emitter with a ribbon. */
+  ribbon: ThreeRibbonGeometry | null;
+  /** While an object emitter draws a mesh of the host. */
+  borrowed: ThreeBorrowedMesh | null;
+  /** For materials written as shader code, which own all their state. */
+  code: ThreeCodeMaterialBinding | null;
+  /** Lets the host paint on a material that was made for this view. */
+  prepareMaterial(material: Material): void;
+  /** What the static key was last checked with. */
+  checked: ThreeViewSources;
   softParticleBinding?: {
     depth: import("./softParticles").ThreeSoftParticleDepth;
     settings: import("../../engine/particles").ParticleSoftParticlesSettings;
@@ -48,6 +68,8 @@ export interface ThreeEmitterView extends ThreeTrailView {
   ownedGeometry: BufferGeometry | null;
   pivotBoundsSize: Vec3;
   debugBounds: { min: Vec3; max: Vec3 };
+  /** Written anew in each frame for an object emitter. */
+  debugTransform?: ThreeVfxParticleDebugTransform;
   ownedTextures: Texture[];
   textureFrames: ThreeTextureFrameSet;
   materialFixed: MaterialFixedDescriptor | null;
@@ -62,9 +84,41 @@ export interface ThreeEmitterView extends ThreeTrailView {
   staticKey: string;
 }
 
+export interface ThreeBorrowedMesh {
+  mesh: Mesh;
+  /** The mesh of the view, out of the scene until the other one goes back. */
+  own: Mesh;
+  /** What the host had on its mesh, given back with it. */
+  material: Mesh["material"];
+  customDepthMaterial: Material | undefined;
+  customDistanceMaterial: Material | undefined;
+  castShadow: boolean;
+  receiveShadow: boolean;
+  renderOrder: number;
+  visible: boolean;
+}
+
+/** Everything a static key follows from. The key is only built if one changed. */
+export interface ThreeViewSources {
+  emitter: ParticleEmitterDefinition | null;
+  graph: object | undefined;
+  graphBlend: string | undefined;
+  graphSide: string | undefined;
+  trailGraph: object | undefined;
+  hostMaterial: Material | null;
+  hostGeometry: number;
+  assetGeometry: BufferGeometry | null;
+  codeKey: string;
+  parameters: number;
+}
+
 /** Per-view host state threaded into view construction and its cache key. */
 export interface ThreeViewBuildContext {
   effect: ParticleEffectDefinition;
+  root: Object3D;
+  slots: ThreeEffectSlots;
+  /** Changes when effect parameters got new uniforms. */
+  parameterRevision: number;
   renderGeometryOverride: {
     geometry: BufferGeometry;
     generation: number;
@@ -129,5 +183,7 @@ export interface ThreeParticleFrameContext {
     string,
     { geometry: BufferGeometry; generation: number }
   >;
+  /** Meshes of the host that object emitters draw in place of their own. */
+  readonly renderMeshOverrides: Map<string, Mesh>;
   readonly options: ThreeVfxEffectInstanceOptions;
 }

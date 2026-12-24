@@ -97,6 +97,7 @@ exits 0.
 - Treat `partial` as an explicit review requirement. Read its warnings before shipping.
 - Load texture assets into the backend texture provider.
 - Parse `.material` JSON into material graphs keyed by graph ID, then expose them through the material graph provider.
+- Load assets of type `shaderInclude` as text, keyed by path, and expose them through `shaderIncludeProvider` of the Three renderer.
 - Decode prepared mesh assets into the host engine's geometry and expose them through the mesh provider.
 - Map source paths to atlas frame names inside the provider; do not rewrite the exported manifest to match an atlas.
 

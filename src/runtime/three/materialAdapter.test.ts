@@ -81,6 +81,39 @@ function smoothstepGraph(texturePath: string) {
   });
 }
 
+describe("textures that repeat by themselves", () => {
+  it("are read without fract(), clamped ones as before", () => {
+    const texture = new Texture();
+    const read = () =>
+      (
+        createThreeEmitterMaterial(
+          normalizeParticleEffect({
+            emitters: [
+              {
+                id: "a",
+                render: {
+                  material: createMaterialInstance(
+                    smoothstepGraph("cloud.png"),
+                    "i",
+                  ),
+                },
+              },
+            ],
+          }).emitters[0]!,
+          {
+            effect: {},
+            camera: new PerspectiveCamera(),
+            textureProvider: { getTexture: () => texture },
+            materialGraphProvider: () => smoothstepGraph("cloud.png"),
+          },
+        ).material as ShaderMaterial
+      ).fragmentShader;
+    expect(read()).toMatch(/texture2D\(uTex\w*, fract\(/);
+    texture.wrapS = texture.wrapT = RepeatWrapping;
+    expect(read()).not.toMatch(/texture2D\(uTex\w*, fract\(/);
+  });
+});
+
 describe("Three graph texture sampling", () => {
   it.each(["", "textures/noise.png"])(
     "samples raw channels through Smoothstep (node path: %s)",

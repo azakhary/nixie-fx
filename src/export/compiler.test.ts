@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { createDefaultParticleEffect } from "../engine/particles";
+import {
+  createDefaultParticleEffect,
+  normalizeParticleEffect,
+} from "../engine/particles";
+import { normalizeThreeVfxEffect } from "../runtime/three/normalizeEffect";
 import {
   compileVfxEffect,
   compileVfxExport,
@@ -942,6 +946,119 @@ describe("vfx export compiler", () => {
           path: "emitters.0.render.texture",
         }),
       ]),
+    );
+  });
+});
+
+describe("effects that a host drives", () => {
+  const source = {
+    id: "show",
+    targetProfile: "three-world-3d",
+    parameters: [
+      {
+        name: "age",
+        type: "float",
+        default: 1,
+        min: 0,
+        max: 2,
+        curves: [
+          {
+            mode: "smooth",
+            keys: [
+              [0, 0],
+              [1, 2],
+            ],
+          },
+        ],
+      },
+    ],
+    slots: [{ id: "Body", name: "Body", preview: { rotation: [0, 90, 0] } }],
+    emitters: [
+      {
+        id: "bell",
+        object: true,
+        mode: "mesh",
+        mesh: {
+          renderMode: "meshAsset",
+          asset: { type: "mesh", id: "bell", path: "meshes/bell.json" },
+        },
+        render: {
+          slot: "Body",
+          layer: "world",
+          castShadow: true,
+          receiveShadow: true,
+          renderOrder: 20.5,
+        },
+      },
+      {
+        id: "cut",
+        object: true,
+        ribbon: {
+          widthCurve: [
+            [0, 1],
+            [1, 0],
+          ],
+        },
+      },
+    ],
+  };
+
+  it("keeps all of it through export and loading", () => {
+    const { effect, assets, validation } = compileVfxEffect(source);
+    expect(validation.blockers).toEqual([]);
+    expect(assets).toContainEqual(
+      expect.objectContaining({ type: "mesh", path: "meshes/bell.json" }),
+    );
+    const authored = normalizeParticleEffect(source);
+    const loaded = normalizeThreeVfxEffect(
+      JSON.parse(JSON.stringify(effect)) as typeof effect,
+    );
+    expect(loaded.parameters).toEqual(authored.parameters);
+    expect(loaded.parameters![0]).toEqual(source.parameters[0]);
+    expect(loaded.slots).toEqual(source.slots);
+    loaded.emitters.forEach((emitter, index) => {
+      const { object, ribbon, render, timeline } = authored.emitters[index]!;
+      expect(emitter).toMatchObject({ object, render, timeline });
+      expect(emitter.ribbon).toEqual(ribbon);
+    });
+    expect(loaded.emitters[0]!.render).toMatchObject(
+      source.emitters[0]!.render!,
+    );
+  });
+
+  it("adds nothing to an effect without these fields", () => {
+    const text = JSON.stringify(
+      compileVfxEffect({ id: "old", emitters: [{ id: "a" }] }).effect,
+    );
+    for (const key of [
+      "parameters",
+      "slots",
+      "object",
+      "ribbon",
+      "slot",
+      "layer",
+      "castShadow",
+      "receiveShadow",
+      "renderOrder",
+    ])
+      expect(text).not.toContain(`"${key}":`);
+  });
+
+  it("reports them for Pixi and lets Three wait for the host", () => {
+    const { effect } = compileVfxEffect({
+      ...source,
+      emitters: [
+        { ...source.emitters[0], mesh: { renderMode: "meshAsset" } },
+        source.emitters[1],
+      ],
+    });
+    const { pixi2d, three3d } = effect.support.backends!;
+    const codes = pixi2d.warnings.map((item) => item.code);
+    for (const code of ["object", "ribbon", "render.slot", "render.layer"])
+      expect(codes).toContain(code);
+    expect(three3d.blockers).toEqual([]);
+    expect(three3d.warnings.map((item) => item.code)).toContain(
+      "mode.meshAsset.missing",
     );
   });
 });

@@ -783,7 +783,9 @@ function resolveFixed(
     builtin &&
     graph.params.find((p) => p.name === "Tint" && p.type === "color");
   const tint: Vec4 = tintParam
-    ? asVec4(resolveMaterialParamValue(graph, instance, "Tint"))
+    ? asVec4(
+        resolveMaterialParamValue(graph, instance, "Tint") as Vec4 | undefined,
+      )
     : [1, 1, 1, 1];
 
   const hasEmissive =
@@ -885,6 +887,23 @@ export function compileMaterial(
   instance: MaterialInstance,
   opts: CompileMaterialOptions = {},
 ): MaterialArtifact {
+  if (graph.code) {
+    return {
+      tier: "tier3-defer",
+      shaderId: SPRITE_MASTER_SHADER_ID,
+      blend: graph.blend,
+      perParticleFeeds: {},
+      diagnostics: [
+        `Material "${graph.id}" is hand-written GLSL. Only the Three backend with WebGLRenderer draws it.`,
+      ],
+      deferredNodeIds: [],
+      usesParticleColorRGB: false,
+      usesParticleColorAlpha: false,
+      opacityIsConstantOne: false,
+      shadingModel: "unlit",
+      usesSceneLighting: false,
+    };
+  }
   const artifact = compileMaterialTier(graph, instance, opts);
   let usesSceneLighting = false;
   try {

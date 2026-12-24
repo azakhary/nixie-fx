@@ -6,6 +6,9 @@ import {
   Quaternion,
   ShaderMaterial,
   Vector3,
+  Vector4,
+  type BufferGeometry,
+  type Material,
 } from "three";
 import type { Vec3 } from "../../engine/math";
 import {
@@ -16,6 +19,7 @@ import {
   materialBlendOverridesEmitter,
   resolveEffectiveParticleBlend,
 } from "../schema/materials";
+import { geometryDebugBounds, isMeshAssetEmitter } from "./emitterView";
 import type { ThreeVfxInstancedView } from "./renderAdapter";
 import {
   isThreeParticleMaterial,
@@ -27,7 +31,10 @@ import { cloneShaderMaterialSharingTextures } from "./textureViews";
 import {
   applyThreeShaderSample,
   materialSamplesTextureAlpha,
+  passState,
+  writeEmitterDynamicParams,
 } from "./particleMaterialSample";
+import type { ThreeVfxParticleDebugTransform } from "./types";
 import type {
   ParticleSample,
   ThreeEmitterView,
@@ -36,6 +43,7 @@ import type {
 import {
   DEFAULT_NORMAL,
   DEFAULT_UP,
+  exactRenderOrder,
   normalizeOr,
   perpendicularUnitVector,
   renderOrderForParticleSortMode,
@@ -52,7 +60,25 @@ export class ThreeParticlePresentation {
   private readonly scratchBasisMatrix = new Matrix4();
   private readonly scratchPivotMatrix = new Matrix4();
   private readonly scratchScale = new Vector3();
+  private readonly straightColor = { r: 1, g: 1, b: 1, a: 1 };
+  private readonly dynamicParams = new Vector4();
+  /** Turns the view of the camera into the space of a slot. */
+  private readonly slotTurn = new Quaternion();
+  private inSlot = false;
   constructor(private readonly context: ThreeParticleFrameContext) {}
+
+  /** Before the particles of an emitter are placed. */
+  beginEmitter(view: ThreeEmitterView): void {
+    this.inSlot = view.anchor?.slot !== undefined;
+    if (!this.inSlot) return;
+    view.anchor!.updateWorldMatrix(true, false);
+    view.anchor!.matrixWorld.decompose(
+      this.scratchWorld,
+      this.slotTurn,
+      this.scratchScale,
+    );
+    this.slotTurn.invert();
+  }
   private applySampleOrientation(
     sample: ParticleSample,
     emitter: ParticleEmitterDefinition,
@@ -65,6 +91,7 @@ export class ThreeParticlePresentation {
       this.context.camera.getWorldDirection(this.scratchForward);
       this.scratchForward.multiplyScalar(-1);
       sample.normal.copy(normalizeOr(this.scratchForward, DEFAULT_NORMAL));
+      if (this.inSlot) this.scratchQuaternion.premultiply(this.slotTurn);
       return;
     }
 
@@ -112,10 +139,63 @@ export class ThreeParticlePresentation {
     particleIndex: number,
     timeSeconds: number,
   ): void {
+    this.applySampleToMaterial(mesh, sample, view, emitter, timeSeconds);
+    this.scratchWorld.set(
+      sample.position[0],
+      sample.position[1],
+      sample.position[2],
+    );
+    mesh.renderOrder = exactRenderOrder(
+      emitter,
+      renderOrderForParticleSortMode(
+        this.context.renderOrder +
+          (this.context.emitterLayerRanks[emitterIndex] ?? emitterIndex),
+        emitter.render.sortMode,
+        this.scratchWorld.distanceToSquared(this.context.camera.position),
+        sample.start,
+      ),
+    );
+    const matrix = this.writeSampleMatrix(
+      sample,
+      view,
+      emitter,
+      emitterIndex,
+      particleIndex,
+    );
+
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.copy(matrix);
+    mesh.matrixWorldNeedsUpdate = true;
+    mesh.visible = true;
+  }
+
+  /** Colour, age and pass state. Materials of the host stay as they are. */
+  applySampleToMaterial(
+    mesh: Mesh,
+    sample: ParticleSample,
+    view: ThreeEmitterView,
+    emitter: ParticleEmitterDefinition,
+    timeSeconds: number,
+  ): void {
+    if (view.hostMaterial) return;
     const material = Array.isArray(mesh.material)
       ? mesh.material[0]
       : mesh.material;
     if (!material) return;
+    if (view.code) {
+      this.straightColor.r = sample.shaderColor[0];
+      this.straightColor.g = sample.shaderColor[1];
+      this.straightColor.b = sample.shaderColor[2];
+      this.straightColor.a = sample.alpha;
+      writeEmitterDynamicParams(emitter, sample, this.dynamicParams);
+      view.code.applySample(
+        material,
+        this.straightColor,
+        sample.normalizedAge,
+        this.dynamicParams,
+      );
+      return;
+    }
     if (!isThreeParticleMaterial(material)) return;
     if (material instanceof ShaderMaterial) {
       applyThreeShaderSample(
@@ -141,6 +221,7 @@ export class ThreeParticlePresentation {
         emitter.render.blend,
         view.materialBlend,
       );
+      const passes = passState(material);
       material.depthTest = emitter.render.depthTest;
       material.color.copy(sample.color);
       if (materialBlendOverridesEmitter(effectiveBlend)) {
@@ -182,37 +263,13 @@ export class ThreeParticlePresentation {
         material.emissive.copy(sample.color);
         material.emissiveIntensity = Math.max(0, sample.emissiveStrength - 1);
       }
-      material.needsUpdate = true;
+      if (passState(material) !== passes) material.needsUpdate = true;
     }
 
     if (view.softParticleBinding) {
       material.transparent = true;
       material.depthWrite = false;
     }
-    this.scratchWorld.set(
-      sample.position[0],
-      sample.position[1],
-      sample.position[2],
-    );
-    mesh.renderOrder = renderOrderForParticleSortMode(
-      this.context.renderOrder +
-        (this.context.emitterLayerRanks[emitterIndex] ?? emitterIndex),
-      emitter.render.sortMode,
-      this.scratchWorld.distanceToSquared(this.context.camera.position),
-      sample.start,
-    );
-    const matrix = this.writeSampleMatrix(
-      sample,
-      view,
-      emitter,
-      emitterIndex,
-      particleIndex,
-    );
-
-    mesh.matrixAutoUpdate = false;
-    mesh.matrix.copy(matrix);
-    mesh.matrixWorldNeedsUpdate = true;
-    mesh.visible = true;
   }
 
   /** Returns the particle's squared world distance to the camera. */
@@ -321,26 +378,108 @@ export class ThreeParticlePresentation {
     return this.scratchMatrix;
   }
 
-  acquireMesh(view: ThreeEmitterView, index: number): Mesh {
+  /** Where an object stands, seen from the effect like all particles. */
+  objectDebugTransform(
+    mesh: Mesh,
+    view: ThreeEmitterView,
+    emitter: ParticleEmitterDefinition,
+    emitterIndex: number,
+  ): ThreeVfxParticleDebugTransform {
+    const out = (view.debugTransform ??= createObjectDebugTransform(
+      mesh.geometry,
+      emitter,
+    ));
+    out.emitterIndex = emitterIndex;
+    if (!view.anchor) return out;
+    const { root } = this.context;
+    view.anchor.updateWorldMatrix(true, false);
+    root.updateWorldMatrix(true, false);
+    this.scratchMatrix
+      .copy(root.matrixWorld)
+      .invert()
+      .multiply(view.anchor.matrixWorld)
+      .toArray(out.matrix);
+    for (let axis = 0; axis < 3; axis++) {
+      out.position[axis] =
+        out.matrix[12 + axis]! + this.context.position[axis]!;
+      out.normal[axis] = out.matrix[8 + axis]!;
+    }
+    out.width = Math.hypot(out.matrix[0]!, out.matrix[1]!, out.matrix[2]!);
+    out.height = Math.hypot(out.matrix[4]!, out.matrix[5]!, out.matrix[6]!);
+    out.depth = out.position[2];
+    return out;
+  }
+
+  acquireMesh(
+    view: ThreeEmitterView,
+    emitter: ParticleEmitterDefinition,
+    index: number,
+  ): Mesh {
     let mesh = view.meshes[index];
     if (mesh) return mesh;
+    const material = this.acquireMaterial(view, emitter);
+    mesh = new Mesh(view.geometry, material);
+    view.softParticleBinding?.depth.track(mesh);
+    mesh.frustumCulled = false;
+    mesh.castShadow = emitter.render.castShadow === true;
+    mesh.receiveShadow = emitter.render.receiveShadow === true;
+    if (mesh.castShadow && view.code) {
+      // A shader that moves its vertices moves them in the shadow too.
+      const depth = view.code.createDepthMaterial?.();
+      const distance = view.code.createDistanceMaterial?.();
+      if (depth) mesh.customDepthMaterial = depth;
+      if (distance) mesh.customDistanceMaterial = distance;
+    }
+    view.meshes[index] = mesh;
+    view.parent.add(mesh);
+    return mesh;
+  }
+
+  private acquireMaterial(
+    view: ThreeEmitterView,
+    emitter: ParticleEmitterDefinition,
+  ): Material {
+    if (view.hostMaterial) return view.material;
     // Share textures with the view material: a plain ShaderMaterial.clone()
     // deep-clones them and every new particle re-uploaded its textures.
-    const material =
-      view.material instanceof ShaderMaterial
-        ? cloneShaderMaterialSharingTextures(view.material)
-        : view.material.clone();
+    const material = emitter.object
+      ? view.material
+      : view.code
+        ? view.code.clone(view.material)
+        : view.material instanceof ShaderMaterial
+          ? cloneShaderMaterialSharingTextures(view.material)
+          : view.material.clone();
     if (view.softParticleBinding)
       applyThreeSoftParticleMaterial(
         material,
         view.softParticleBinding.depth,
         view.softParticleBinding.settings,
       );
-    mesh = new Mesh(view.geometry, material);
-    view.softParticleBinding?.depth.track(mesh);
-    mesh.frustumCulled = false;
-    view.meshes[index] = mesh;
-    this.context.root.add(mesh);
-    return mesh;
+    view.prepareMaterial(material);
+    return material;
   }
+}
+
+function createObjectDebugTransform(
+  geometry: BufferGeometry,
+  emitter: ParticleEmitterDefinition,
+): ThreeVfxParticleDebugTransform {
+  return {
+    emitterId: emitter.id,
+    emitterIndex: 0,
+    particleIndex: 0,
+    mode:
+      emitter.mode === "billboard"
+        ? "billboard"
+        : isMeshAssetEmitter(emitter)
+          ? "meshAsset"
+          : "pixiShard",
+    position: [0, 0, 0],
+    normal: [0, 0, 1],
+    width: 1,
+    height: 1,
+    depth: 0,
+    localBounds: geometryDebugBounds(geometry),
+    matrix: new Matrix4().toArray(),
+  };
 }

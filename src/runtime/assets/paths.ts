@@ -13,6 +13,8 @@ export const DEFAULT_VFX_MESH_ASSET_EXTENSIONS = [
   ".json",
 ] as const;
 
+export const DEFAULT_VFX_SHADER_INCLUDE_EXTENSIONS = [".glsl"] as const;
+
 export type VfxAssetPathIssueReason =
   | "not-string"
   | "empty"
@@ -62,11 +64,20 @@ export function validateVfxMeshAssetPath(
   });
 }
 
+export function validateVfxShaderIncludePath(
+  value: unknown,
+): VfxAssetPathValidationResult {
+  return validateVfxAssetPath(value, {
+    supportedExtensions: DEFAULT_VFX_SHADER_INCLUDE_EXTENSIONS,
+    noun: "Shader include",
+  });
+}
+
 function validateVfxAssetPath(
   value: unknown,
   options: {
     supportedExtensions: readonly string[];
-    noun: "Texture" | "Mesh";
+    noun: "Texture" | "Mesh" | "Shader include";
   },
 ): VfxAssetPathValidationResult {
   if (typeof value !== "string") {

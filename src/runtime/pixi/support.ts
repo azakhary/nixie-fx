@@ -143,6 +143,47 @@ export function collectPixiVfxUnsupportedFeatures(
       });
     }
 
+    for (const [featureKey, used, reason] of [
+      [
+        "object",
+        emitter.object,
+        "Object emitters stand still at the pose of a host and need the Three backend; Pixi draws them as one plain particle.",
+      ],
+      [
+        "ribbon",
+        emitter.ribbon,
+        "Ribbons are strips in 3D and need the Three backend; Pixi leaves them out.",
+      ],
+      [
+        "render.slot",
+        emitter.render.slot,
+        "Slots are matrices in a Three world; Pixi draws the emitter at the place of the effect.",
+      ],
+      [
+        "render.layer",
+        emitter.render.layer,
+        "Layers are Three objects of the host; Pixi draws all emitters in one container.",
+      ],
+      [
+        "render.castShadow",
+        emitter.render.castShadow,
+        "Shadows require the Three backend.",
+      ],
+      [
+        "render.receiveShadow",
+        emitter.render.receiveShadow,
+        "Shadows require the Three backend.",
+      ],
+    ] as const)
+      if (used)
+        unsupported.push({
+          emitterId: emitter.id,
+          emitterIndex,
+          featureKey,
+          path: `emitters.${emitterIndex}.${featureKey}`,
+          reason,
+        });
+
     // Mesh mode renders as 2D shard geometry, not a true 3D mesh, so it is an
     // approximate per-effect feature (default mode is `billboard`).
     if (emitter.mode === "mesh" && emitter.mesh.renderMode === "meshAsset") {

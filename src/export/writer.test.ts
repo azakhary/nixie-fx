@@ -130,6 +130,123 @@ describe("vfx export writer", () => {
     expect(manifest.assets?.[0]?.path).toBe("spark.png");
   });
 
+  it("loads effects whose textures share a file name, exported together or one by one", async () => {
+    const projectRoot = createTempProject();
+    const effect = (id: string, textures: string[]) =>
+      writeJson(resolve(projectRoot, `effects/${id}.json`), {
+        id,
+        name: id,
+        emitters: textures.map((texture, i) => ({
+          id: `e${i}`,
+          render: { texture },
+        })),
+      });
+    effect("bell", ["bell/floor.png"]);
+    // Its own first "floor" is the other file.
+    effect("storm", ["storm/floor.png", "bell/floor.png"]);
+    for (const folder of ["bell", "storm"]) {
+      mkdirSync(resolve(projectRoot, "assets", folder), { recursive: true });
+      writeFileSync(resolve(projectRoot, "assets", folder, "floor.png"), "");
+    }
+    const load = () => {
+      const readJson = (path: string) =>
+        JSON.parse(readFileSync(resolve(projectRoot, "out", path), "utf8"));
+      return loadVfxExportBundle({
+        manifest: readJson("manifest.json"),
+        effectsByPath: Object.fromEntries(
+          ["effects/bell.json", "effects/storm.json"].map((path) => [
+            path,
+            readJson(path),
+          ]),
+        ),
+      });
+    };
+    const options = {
+      projectRoot,
+      effectDataPath: "effects",
+      assetRootPath: "assets",
+      outputPath: "out",
+    };
+    const assets = [
+      { id: "floor", type: "texture", path: "bell/floor.png" },
+      { id: "floor-2", type: "texture", path: "storm/floor.png" },
+    ];
+    expect((await writeVfxExportFromProject(options)).ok).toBe(true);
+    expect(load().manifest.assets).toEqual(assets);
+    const again = await writeVfxExportFromProject({
+      ...options,
+      effectFile: "storm.json",
+    });
+    expect(again.ok).toBe(true);
+    expect(load().manifest.assets).toEqual(assets);
+  });
+
+  it("exports the shader includes of code materials, and blocks on missing ones", async () => {
+    const projectRoot = createTempProject();
+    const material = (common: string) =>
+      writeJson(resolve(projectRoot, "assets/glow.material"), {
+        id: "glow",
+        name: "Glow",
+        params: [{ name: "sheet", type: "texture", default: "sheet.png" }],
+        code: {
+          version: 1,
+          base: "raw",
+          common,
+          vertex: "void main() {}\n",
+          fragment: "void main() {}\n",
+          state: { blending: "premultiplied", transparent: true },
+        },
+      });
+    writeJson(resolve(projectRoot, "effects/spark.json"), {
+      id: "spark",
+      name: "Spark",
+      emitters: [
+        { id: "a", render: { material: { id: "i", shaderId: "glow" } } },
+      ],
+    });
+    mkdirSync(resolve(projectRoot, "assets/lib"), { recursive: true });
+    writeFileSync(resolve(projectRoot, "assets/sheet.png"), "raw");
+    writeFileSync(
+      resolve(projectRoot, "assets/lib/noise.glsl"),
+      '#include "lib/hash.glsl"\nfloat noise;\n',
+    );
+    writeFileSync(resolve(projectRoot, "assets/lib/hash.glsl"), "float hash;");
+    const options = {
+      projectRoot,
+      effectDataPath: "effects",
+      assetRootPath: "assets",
+      outputPath: "out",
+    };
+
+    material('#include "lib/noise.glsl"');
+    const result = await writeVfxExportFromProject(options);
+    expect(result.validation.blockers).toEqual([]);
+    expect(result.manifest?.assets).toEqual([
+      { id: "sheet", type: "texture", path: "sheet.png" },
+      { id: "glow", type: "material", path: "glow.material" },
+      { id: "lib/noise.glsl", type: "shaderInclude", path: "lib/noise.glsl" },
+      { id: "lib/hash.glsl", type: "shaderInclude", path: "lib/hash.glsl" },
+    ]);
+    expect(
+      readFileSync(resolve(projectRoot, "out/lib/hash.glsl"), "utf8"),
+    ).toBe("float hash;");
+    const readJson = (path: string) =>
+      JSON.parse(readFileSync(resolve(projectRoot, "out", path), "utf8"));
+    expect(() =>
+      loadVfxExportBundle({
+        manifest: readJson("manifest.json"),
+        effectsByPath: { "effects/spark.json": readJson("effects/spark.json") },
+      }),
+    ).not.toThrow();
+
+    material('\n#include "lib/gone.glsl"');
+    const blocked = await writeVfxExportFromProject(options);
+    expect(blocked.ok).toBe(false);
+    expect(blocked.validation.blockers.map((b) => b.message)).toContain(
+      'Material "Glow", common line 2: Include "lib/gone.glsl" was not found.',
+    );
+  });
+
   it("ignores non-effect JSON (prepared meshes, manifests) sharing the effect root", async () => {
     // Unified project layout: effect data path "." holds effects/, meshes/
     // and textures side by side. The mesh JSON must not be mistaken for an

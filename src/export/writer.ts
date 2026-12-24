@@ -1,4 +1,5 @@
 import { expandMaterialSubgraphs } from "../runtime/materials/subgraphs";
+import { shaderIncludePaths } from "../runtime/materials/shaderCode";
 import {
   extname,
   isAbsolute,
@@ -7,9 +8,14 @@ import {
   resolve,
 } from "../lib/pathx";
 import type { ExportIo } from "./io";
-import { compileVfxExport, type CompileVfxExportInput } from "./compiler";
+import {
+  compileVfxExport,
+  type CompileVfxExportInput,
+  dedupeManifestAssets,
+} from "./compiler";
 import {
   validateVfxMeshAssetPath,
+  validateVfxShaderIncludePath,
   validateVfxTextureAssetPath,
 } from "../runtime/assets/paths";
 import {
@@ -27,6 +33,7 @@ import {
   type VfxValidationResult,
 } from "../runtime/schema/validation";
 import {
+  materialCodeSections,
   normalizeShaderGraph,
   type ShaderGraph,
 } from "../runtime/schema/materials";
@@ -144,7 +151,14 @@ export async function writeVfxExportWithIo(
   }
   const compiled = compileVfxExport(compileInputs, {
     generatedAt,
-    validation: { materialGraphs: materialContext.graphs },
+    validation: {
+      materialGraphs: materialContext.graphs,
+      shaderIncludes: await readShaderIncludes(
+        Object.values(materialContext.graphs),
+        assetRoot.absolutePath,
+        io,
+      ),
+    },
     materialAssetPaths: materialContext.assetPaths,
   });
   const validation = mergeVfxValidationResults([
@@ -400,7 +414,7 @@ function mergeIncrementalManifest(
       { numeric: true },
     ),
   );
-  const assets = dedupeExportAssets(
+  const assets = dedupeManifestAssets(
     effects.flatMap((entry) => assetsByPath.get(entry.path) ?? []),
   );
   return {
@@ -420,21 +434,6 @@ function mergeIncrementalManifest(
       ),
     ),
   };
-}
-
-function dedupeExportAssets(
-  assets: readonly (VfxAssetRef | VfxManifestAssetEntry)[],
-): VfxManifestAssetEntry[] {
-  const byPath = new Map<string, VfxManifestAssetEntry>();
-  for (const asset of assets) {
-    if (byPath.has(asset.path)) continue;
-    byPath.set(asset.path, {
-      id: asset.id,
-      type: asset.type,
-      path: asset.path,
-    });
-  }
-  return [...byPath.values()];
 }
 
 /**
@@ -871,6 +870,33 @@ async function listProjectMaterialContext(
   };
 }
 
+/** Text of every `.glsl` file that the code materials reach. Missing ones are left out. */
+async function readShaderIncludes(
+  graphs: readonly ShaderGraph[],
+  assetRoot: string,
+  io: ExportIo,
+): Promise<Record<string, string>> {
+  const texts: Record<string, string> = {};
+  const visited = new Set<string>();
+  const open = graphs.flatMap((graph) =>
+    graph.code
+      ? materialCodeSections(graph.code).flatMap(({ text }) =>
+          shaderIncludePaths(text),
+        )
+      : [],
+  );
+  for (let path = open.pop(); path !== undefined; path = open.pop()) {
+    if (visited.has(path)) continue;
+    visited.add(path);
+    if (!validateVfxShaderIncludePath(path).valid) continue;
+    const target = resolve(assetRoot, path);
+    if (!(await io.isFile(target))) continue;
+    texts[path] = await io.readTextFile(target);
+    open.push(...shaderIncludePaths(texts[path]));
+  }
+  return texts;
+}
+
 function createCompiledEffectPath(sourceRelativePath: string): string {
   const relativePath = normalizeSafeProjectRelativePath(
     sourceRelativePath,
@@ -954,6 +980,15 @@ async function validateCompiledAsset(
     );
     if (await io.isFile(target)) return null;
     return `Missing raw mesh asset "${asset.path}" in asset root "${assetRoot.relativePath}".`;
+  }
+
+  if (asset.type === "shaderInclude") {
+    const validation = validateVfxShaderIncludePath(asset.path);
+    if (!validation.valid || !validation.path)
+      return validation.message ?? `Invalid shader include "${asset.path}".`;
+    if (await io.isFile(resolve(assetRoot.absolutePath, validation.path)))
+      return null;
+    return `Missing shader include "${asset.path}" in asset root "${assetRoot.relativePath}".`;
   }
 
   const relativePath = validateMaterialAssetPath(asset.path);

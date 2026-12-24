@@ -16,6 +16,8 @@ Interpret results as follows:
 
 Do not delete a diagnostic merely to make validation green. Fix the owning effect, asset, material, path, or target profile.
 
+For shader materials, `material-shader-code` names the section and line of a missing include, an include cycle or a param with an unusable name. `material-shader-backend` says that Pixi cannot draw the material. Validation does not compile GLSL: open the effect in the editor to see compiler errors.
+
 ## Export generated runtime data
 
 Run:

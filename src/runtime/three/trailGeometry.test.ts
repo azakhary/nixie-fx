@@ -2,6 +2,7 @@ import {
   BufferGeometry,
   BufferAttribute,
   Color,
+  Group,
   Mesh,
   MeshBasicMaterial,
   PerspectiveCamera,
@@ -9,6 +10,7 @@ import {
 } from "three";
 import { describe, expect, it } from "vitest";
 import { normalizeParticleEffect } from "../../engine/particles";
+import { ThreeEffectSlots } from "./effectSlots";
 import { createEmitterView, destroyEmitterView } from "./emitterView";
 import { updateThreeTrailHistory } from "./particleTrailHistory";
 import type { ParticleSample } from "./rendererState";
@@ -136,7 +138,13 @@ describe("retained Three trail geometry", () => {
     const view = createEmitterView(
       emitter,
       { effect, camera: new PerspectiveCamera() },
-      { effect, renderGeometryOverride: null },
+      {
+        effect,
+        root: new Group(),
+        slots: new ThreeEffectSlots(effect.id),
+        parameterRevision: 0,
+        renderGeometryOverride: null,
+      },
     );
     const sample: ParticleSample = {
       particleId: 1,
@@ -183,6 +191,6 @@ describe("retained Three trail geometry", () => {
     updateThreeTrailHistory(view, emitter, sample, 0.04);
     expect(history.points[history.points.length - 1]).toBe(first);
     expect(first.position.y).toBe(2);
-    destroyEmitterView(view);
+    destroyEmitterView(view, { effect, camera: new PerspectiveCamera() });
   });
 });

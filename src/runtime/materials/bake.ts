@@ -290,7 +290,9 @@ function resolveColorParam(
 ): Vec4 {
   const param = graph.params.find((p) => p.name === name && p.type === "color");
   if (!param) return fallback;
-  return asTintVec4(resolveMaterialParamValue(graph, instance, name));
+  return asTintVec4(
+    resolveMaterialParamValue(graph, instance, name) as Vec4 | undefined,
+  );
 }
 
 function resolveFloatParam(

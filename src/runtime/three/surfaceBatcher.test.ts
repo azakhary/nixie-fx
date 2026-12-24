@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
+  BatchedMesh,
   Group,
+  InstancedBufferGeometry,
+  Matrix4,
   BufferGeometry,
   OneFactor,
   ZeroFactor,
@@ -64,6 +67,42 @@ describe("ordered heterogeneous surface batches", () => {
     const batcher = new ThreeSurfaceBatcher({ parent });
     batcher.beginFrame();
     expect(batcher.prepare([a, new Group(), b, c])).toHaveLength(3);
+    batcher.dispose();
+  });
+  it("leaves a BatchedMesh of the host to Three, which places its parts", () => {
+    const parent = new Group(),
+      a = basic(),
+      b = basic();
+    const many = new BatchedMesh(2, 4, 6, basic().material);
+    const quad = many.addGeometry(new PlaneGeometry());
+    many.setMatrixAt(many.addInstance(quad), new Matrix4());
+    many.setMatrixAt(
+      many.addInstance(quad),
+      new Matrix4().makeTranslation(3, 0, 0),
+    );
+    parent.add(a, many, b);
+    const batcher = new ThreeSurfaceBatcher({ parent });
+    batcher.beginFrame();
+    expect(batcher.prepare([a, many, b])).toHaveLength(2);
+    expect(batcher.stats.fallbacks).toBe(1);
+    expect(many.visible).toBe(true);
+    batcher.dispose();
+    many.dispose();
+  });
+  it("leaves an instanced geometry of the host to Three", () => {
+    const parent = new Group(),
+      many = basic();
+    const geometry = new InstancedBufferGeometry();
+    geometry.setAttribute("position", many.geometry.getAttribute("position"));
+    geometry.setIndex(many.geometry.index);
+    geometry.instanceCount = 5;
+    many.geometry = geometry as never;
+    parent.add(many);
+    const batcher = new ThreeSurfaceBatcher({ parent });
+    batcher.beginFrame();
+    expect(batcher.prepare([many])).toHaveLength(0);
+    expect(batcher.stats.fallbacks).toBe(1);
+    expect(many.visible).toBe(true);
     batcher.dispose();
   });
   it("keeps custom shader data per particle without rewriting source materials", () => {

@@ -1,3 +1,4 @@
+import { collectHostIssues, type VfxHostIssueCode } from "./hostValidation";
 import { gpuSimulationIssues } from "../../engine/particleSimulation";
 import {
   PARTICLE_HDR_COLOR_INTENSITY_VALUE_LIMIT,
@@ -21,6 +22,7 @@ import {
   resolveMaterialTextureNodeBinding,
   type ShaderGraph,
 } from "./materials";
+import { assembleShaderCode } from "../materials/shaderCode";
 import type { MaterialInstance } from "../../engine/materialInstance";
 
 export type VfxValidationSeverity = "error" | "warning" | "info";
@@ -44,7 +46,10 @@ export type VfxValidationIssueCode =
   | "material-variant-cap"
   | "material-banned-node"
   | "material-channel-conflict"
-  | "material-runtime-noise";
+  | "material-runtime-noise"
+  | "material-shader-code"
+  | "material-shader-backend"
+  | VfxHostIssueCode;
 
 export interface VfxValidationIssue {
   severity: VfxValidationSeverity;
@@ -90,6 +95,11 @@ export interface VfxAuthoringValidationOptions {
    * fixed-function shader that taps only its `MainTex`.
    */
   materialGraphs?: Readonly<Record<string, unknown>>;
+  /**
+   * Text of the `.glsl` files by path from the asset root. With it, includes of
+   * code materials that do not resolve block the export.
+   */
+  shaderIncludes?: Readonly<Record<string, string>>;
 }
 
 const EFFECT_APP = "vfx-editor";
@@ -212,6 +222,14 @@ export function validateVfxAuthoringEffect(
   validateEmitterIds(rawEmitters, collector);
   validateEmitters(rawEmitters, normalized, options, collector);
   validateMaterialVariantCap(rawEmitters, options, collector);
+  for (const { severity, code, path, message } of collectHostIssues(
+    value,
+    normalized,
+    (shaderId) => resolveMaterialGraph(shaderId, options),
+  ))
+    if (severity === "error")
+      addIssueAndBlocker(collector, code, path, message);
+    else addIssue(collector, severity, code, path, message);
 
   return createVfxValidationResult(
     scopeIssuesToTargetProfile(collector.issues, normalized.targetProfile),
@@ -465,12 +483,15 @@ function validateMeshRef(
   const mesh = isRecord(rawEmitter.mesh) ? rawEmitter.mesh : null;
   const asset = isRecord(mesh?.asset) ? mesh.asset : null;
   if (!asset?.path) {
+    if (emitter.ribbon) return;
     addIssue(
       collector,
       "warning",
       "invalid-asset-ref",
       `emitters.${emitterIndex}.mesh.asset`,
-      "Three mesh particles need a prepared mesh asset reference before export.",
+      emitter.object
+        ? "Without a mesh asset this object draws nothing until the host calls setRenderGeometry."
+        : "Three mesh particles need a prepared mesh asset reference before export.",
       "three3d",
     );
     return;
@@ -933,6 +954,10 @@ function validateEmitterMaterial(
   // rules below only apply to graph-backed materials.
   const isSpriteMaster = material.shaderId === SPRITE_MASTER_VALIDATION_ID;
   const graph = resolveMaterialGraph(material.shaderId, options);
+  if (graph?.code) {
+    validateMaterialCode(graph, path, options, collector);
+    return;
+  }
   const structure = graph ? analyzeShaderGraphStructure(graph, material) : null;
   // missing-MainTex / missing-material (blocker): only materials that actually
   // sample the shared MainTex/fallback texture need one. Procedural graphs such
@@ -972,6 +997,36 @@ function validateEmitterMaterial(
   validateBannedNodes(structure, emitterIndex, collector);
   validateChannelConflict(structure, graph, emitterIndex, collector);
   validateRuntimeNoise(structure, emitterIndex, collector);
+}
+
+/** What can be known without a GPU. Compile errors come from the renderer. */
+function validateMaterialCode(
+  graph: ShaderGraph,
+  path: string,
+  options: VfxAuthoringValidationOptions,
+  collector: ValidationCollector,
+): void {
+  const { code } = graph;
+  if (!code) return;
+  addIssue(
+    collector,
+    "warning",
+    "material-shader-backend",
+    path,
+    `Material "${graph.name}" is hand-written GLSL. Only the Three backend with WebGLRenderer draws it.`,
+    "pixi2d",
+  );
+  const { shaderIncludes } = options;
+  const { diagnostics } = assembleShaderCode({ ...graph, code }, (include) =>
+    shaderIncludes ? shaderIncludes[include] : "",
+  );
+  for (const { section, line, message } of diagnostics)
+    addIssueAndBlocker(
+      collector,
+      "material-shader-code",
+      path,
+      `Material "${graph.name}", ${section}${line ? ` line ${line}` : ""}: ${message}`,
+    );
 }
 
 function validateRuntimeNoise(
@@ -1196,6 +1251,8 @@ function validateNumber(
 }
 
 function numericRuleForPath(path: string): NumericRule | undefined {
+  // Parameters mean whatever the host wants, in any range.
+  if (path.startsWith("parameters.")) return undefined;
   if (path.includes(".initializeParticle.color.intensity.")) {
     if (
       path.endsWith(".value") ||

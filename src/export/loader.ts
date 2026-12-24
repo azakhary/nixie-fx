@@ -194,7 +194,8 @@ function parseManifestAssetEntry(
   if (
     record.type !== "texture" &&
     record.type !== "material" &&
-    record.type !== "mesh"
+    record.type !== "mesh" &&
+    record.type !== "shaderInclude"
   ) {
     throw new Error(`VFX manifest asset ${index} has unsupported type.`);
   }
@@ -245,15 +246,13 @@ function assertEffectMatchesManifestEntry(
   }
 }
 
+/** By path: the id in an effect is unique within that effect only. */
 function manifestHasAsset(
   entries: readonly VfxManifestAssetEntry[],
   asset: VfxManifestAssetEntry,
 ): boolean {
   return entries.some(
-    (entry) =>
-      entry.type === asset.type &&
-      entry.id === asset.id &&
-      entry.path === asset.path,
+    (entry) => entry.type === asset.type && entry.path === asset.path,
   );
 }
 

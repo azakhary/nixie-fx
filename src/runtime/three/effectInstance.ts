@@ -1,6 +1,12 @@
 import { resolveParticleSimulation } from "../../engine/particleSimulation";
 import type { ThreeGpuEmitter } from "./renderAdapter";
-import { BufferGeometry, Group, type Camera } from "three";
+import {
+  BufferGeometry,
+  Group,
+  type Camera,
+  type Matrix4,
+  type Mesh,
+} from "three";
 import type { Vec3 } from "../../engine/math";
 import {
   ParticleEffectRunner,
@@ -10,6 +16,7 @@ import {
   type ParticleBurstEmitOptions,
   type ParticleEffectDefinition,
   type ParticleEffectRuntimeParameterPatch,
+  type ParticleMeshAssetRef,
   type ParticleMotionSampler,
 } from "../../engine/particles";
 import { type VfxEffectInstance, type VfxWorldTransform } from "../backends";
@@ -23,12 +30,16 @@ import type {
   ThreeVfxParticleDebugTransform,
 } from "./types";
 
+import { ThreeEffectParameters } from "./effectParameters";
+import { ThreeEffectSlots } from "./effectSlots";
 import { ThreeEmitterDrawer } from "./emitterDraw";
 import {
   createEmitterView,
   destroyEmitterView,
   emitterStaticViewKey,
   hideViewMeshes,
+  isMeshAssetEmitter,
+  updateViewSources,
 } from "./emitterView";
 import { normalizeThreeVfxEffect } from "./normalizeEffect";
 import type {
@@ -40,12 +51,16 @@ import {
   clamp,
   clampTintChannel,
   copyVec3,
+  SteadyList,
   createEmptyEffectStats,
+  exactRenderOrder,
   normalizeSeed,
   updateEmitterLayerRanks,
 } from "./rendererUtils";
 import { ThreeEffectLightCandidates } from "./effectLightCandidates";
 const FIXED_SEEK_STEP_SECONDS = 1 / 60;
+/** A longer gap is walked in small steps, or particles would spawn in a heap. */
+const LONGEST_STEP_SECONDS = 0.1;
 export class ThreeVfxEffectInstance implements VfxEffectInstance {
   readonly root = new Group();
   lightRevision = 0;
@@ -107,6 +122,8 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     { geometry: BufferGeometry; generation: number }
   >();
   private renderGeometryGeneration = 0;
+  /** Meshes of the host that object emitters draw in place of their own. */
+  private readonly renderMeshOverrides = new Map<string, Mesh>();
   /** Draw-time per-emitter host parameters (size multiplier, color tint). */
   private readonly emitterDrawParameters = new Map<
     string,
@@ -122,8 +139,20 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     BufferGeometry | null
   >();
   private readonly drawer: ThreeEmitterDrawer;
+  private readonly options: ThreeVfxEffectInstanceOptions;
+  private readonly parameters: ThreeEffectParameters;
+  private readonly slots: ThreeEffectSlots;
+  /** The time of play(); seconds of the effect count from here. */
+  private startedAt = 0;
+  /** It has a place in time: played or sought, and not stopped since. */
+  private begun = false;
+  /** What the support report says about the definition alone. */
+  private supportMessages: string[] = [];
+  private readonly missingMeshes = new SteadyList<ParticleMeshAssetRef>();
+  private readonly missingMaterials = new SteadyList<string>();
+  private readonly features = new SteadyList<string>();
 
-  constructor(private readonly options: ThreeVfxEffectInstanceOptions) {
+  constructor(options: ThreeVfxEffectInstanceOptions) {
     options.softParticles?.exclude(this.root);
     // Getters retain live host state without allocating a context every frame.
     // eslint-disable-next-line @typescript-eslint/no-this-alias
@@ -171,11 +200,21 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
       get renderGeometryOverrides() {
         return owner.renderGeometryOverrides;
       },
+      get renderMeshOverrides() {
+        return owner.renderMeshOverrides;
+      },
       get options() {
         return owner.options;
       },
     });
     this.effect = normalizeThreeVfxEffect(options.effect);
+    this.parameters = new ThreeEffectParameters(this.effect.id);
+    this.slots = new ThreeEffectSlots(this.effect.id);
+    this.options = {
+      ...options,
+      effectUniforms: this.parameters.uniforms,
+    };
+    this.adoptDefinition();
     this.camera = options.camera;
     this.runner = new ParticleEffectRunner(this.cpuDefinition());
     this.position = copyVec3(options.position ?? [0, 0, 0]);
@@ -205,20 +244,74 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
   }
 
   get isActive(): boolean {
-    return (
-      this.runner.isActive ||
-      [...this.gpuEmitters.values()].some((e) => e.active)
+    if (this.runner.isActive || !this.gpuEmitters.size)
+      return this.runner.isActive;
+    for (const e of this.gpuEmitters.values()) if (e.active) return true;
+    return false;
+  }
+
+  /** Everything that follows from the definition and not from the time. */
+  private adoptDefinition(): void {
+    this.parameters.define(this.effect.parameters);
+    this.slots.define(this.effect);
+    updateEmitterLayerRanks(this.effect.emitters, this.emitterLayerRanks);
+    this.supportMessages = collectThreeBackendSupport(this.effect).blockers.map(
+      (blocker) => `${blocker.path}: ${blocker.message}`,
     );
+  }
+
+  /** Drives a parameter until it is cleared. The numbers are copied. */
+  setParameter(
+    name: string,
+    value: number | boolean | ArrayLike<number>,
+  ): void {
+    this.parameters.set(name, value);
+  }
+
+  /** Gives a parameter back to its curve or default. */
+  clearParameter(name: string): void {
+    this.parameters.clear(name);
+  }
+
+  /**
+   * Puts a slot at a matrix in the world, whatever the place of the effect.
+   * The matrix is copied. Null gives back the authored preview place.
+   */
+  setSlot(id: string, matrixWorld: Matrix4 | null): void {
+    this.slots.set(id, matrixWorld);
+  }
+
+  setSlotVisible(id: string, visible: boolean): void {
+    this.slots.setVisible(id, visible);
+  }
+
+  /**
+   * Lays the strip of a ribbon emitter through `count` points, x, y, z each,
+   * in the space of its slot or effect. The numbers are copied. Null returns
+   * to the authored path.
+   */
+  setRibbon(
+    emitterId: string,
+    points: ArrayLike<number> | null,
+    count = points ? points.length / 3 : 0,
+  ): void {
+    if (this.destroyed) return;
+    this.ensureViews();
+    for (let i = 0; i < this.effect.emitters.length; i++)
+      if (this.effect.emitters[i]!.id === emitterId)
+        this.emitterViews[i]?.ribbon?.setPoints(points, count);
   }
 
   play(): void {
     if (this.destroyed) return;
     this.paused = false;
+    this.begun = true;
     if (!this.gpuEmitters.size) this.rebuildGpuEmitters();
     if (!this.runner.isActive) {
       if (![...this.gpuEmitters.values()].some((e) => e.active))
         for (const e of this.gpuEmitters.values())
           e.reset(this.seed, this.timeSeconds);
+      this.startedAt = this.timeSeconds;
       this.lightCandidates.startedAt = this.timeSeconds;
       this.runner.reset(
         this.cpuDefinition(),
@@ -238,6 +331,7 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
   }
 
   stop(): void {
+    this.begun = false;
     this.lightCandidates.clear();
     this.lightRevision++;
     this.runner.stop();
@@ -283,18 +377,30 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     for (let i = 0; i < this.emitterViews.length; i++) {
       const view = this.emitterViews[i];
       if (!view) continue;
-      const emitterOrder = this.emitterLayerRanks[i] ?? i;
-      view.instanced?.setRenderOrder(this.renderOrder + emitterOrder);
-      view.trailMesh.renderOrder = this.renderOrder + emitterOrder;
+      const order = exactRenderOrder(
+        this.effect.emitters[i]!,
+        this.renderOrder + (this.emitterLayerRanks[i] ?? i),
+      );
+      view.instanced?.setRenderOrder(order);
+      view.trailMesh.renderOrder = order;
     }
   }
 
   seek(timeSeconds: number): void {
     if (this.destroyed) return;
+    this.begun = true;
     if (!this.gpuEmitters.size) this.rebuildGpuEmitters();
     this.lightRevision++;
     this.lightCandidates.startedAt = 0;
+    this.startedAt = 0;
     const target = Math.max(0, Number.isFinite(timeSeconds) ? timeSeconds : 0);
+    if (this.runner.isTimeless && !this.gpuEmitters.size) {
+      this.timeSeconds = target;
+      this.runner.rewind(this.position, 0, this.seed);
+      this.runner.update(target, target);
+      this.draw(target);
+      return;
+    }
     // A reset reuses particle seeds/timestamps; old trails must not join the
     // new run or survive a backwards seek.
     for (const view of this.emitterViews) if (view) clearThreeTrailView(view);
@@ -317,15 +423,42 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
   update(deltaSeconds: number): void {
     if (this.destroyed || this.paused) return;
     const dt = Math.max(0, Number.isFinite(deltaSeconds) ? deltaSeconds : 0);
-    this.timeSeconds += dt;
     this.syncEmissionGeometries();
-    if (dt > 0) {
-      this.runner.update(dt, this.timeSeconds);
-      this.root.updateWorldMatrix(true, false);
-      for (const e of this.gpuEmitters.values())
-        e.update(dt, this.timeSeconds, this.root.matrixWorld);
-    }
+    if (dt > 0) this.step(dt, this.timeSeconds + dt);
     this.draw(this.timeSeconds);
+  }
+
+  /**
+   * Shows the effect at a time of an outside clock, in seconds of the effect.
+   * Goes on from the last time, and seeks when the clock went back. Works
+   * while paused, so that a host can pause the effect against
+   * `ThreeVfxRenderer.update` and drive it alone.
+   */
+  advanceTo(timeSeconds: number): void {
+    if (this.destroyed || !Number.isFinite(timeSeconds)) return;
+    const target = this.startedAt + Math.max(0, timeSeconds);
+    if (!this.begun || target < this.timeSeconds) {
+      this.seek(timeSeconds);
+      return;
+    }
+    this.syncEmissionGeometries();
+    if (!this.runner.isTimeless || this.gpuEmitters.size)
+      while (target - this.timeSeconds > LONGEST_STEP_SECONDS)
+        this.step(
+          FIXED_SEEK_STEP_SECONDS,
+          this.timeSeconds + FIXED_SEEK_STEP_SECONDS,
+        );
+    if (target > this.timeSeconds) this.step(target - this.timeSeconds, target);
+    this.draw(target);
+  }
+
+  private step(dt: number, timeSeconds: number): void {
+    this.timeSeconds = timeSeconds;
+    this.runner.update(dt, timeSeconds);
+    if (!this.gpuEmitters.size) return;
+    this.root.updateWorldMatrix(true, false);
+    for (const e of this.gpuEmitters.values())
+      e.update(dt, timeSeconds, this.root.matrixWorld);
   }
 
   /**
@@ -431,6 +564,9 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
    * supplying one when no asset is authored. Passing null returns to the
    * provider/asset. Rebuilds that emitter's view (the swap is intentional and
    * identity-keyed, so mutating a bound geometry requires re-injecting it).
+   * An object emitter takes any geometry as it is, instanced and interleaved
+   * ones too: changes to its buffers, `drawRange` or `instanceCount` show in
+   * the next draw, and a swap keeps the material.
    */
   setRenderGeometry(emitterId: string, geometry: BufferGeometry | null): void {
     if (this.destroyed) return;
@@ -443,7 +579,41 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
       if (!this.renderGeometryOverrides.has(emitterId)) return;
       this.renderGeometryOverrides.delete(emitterId);
     }
+    this.rebindObject(emitterId);
+  }
+
+  /**
+   * Draws a mesh of the host, for example a `BatchedMesh`, in place of the
+   * mesh of an object emitter and with the material of the emitter. Goes before
+   * `setRenderGeometry`, the mesh asset and the ribbon; null returns to them.
+   *
+   * While it is lent, the runtime owns its parent, material, depth materials,
+   * shadow flags, `renderOrder` and `visible`. Its geometry, transform and
+   * `frustumCulled` stay with the host. It is never disposed, and gets back what
+   * it had when it is released. A mesh serves one emitter at a time.
+   */
+  setRenderMesh(emitterId: string, mesh: Mesh | null): void {
+    if (this.destroyed) return;
+    if ((this.renderMeshOverrides.get(emitterId) ?? null) === mesh) return;
+    if (mesh) {
+      if (!this.effect.emitters.some((e) => e.object && e.id === emitterId))
+        console.warn(
+          `Effect "${this.effect.id}" has no object emitter "${emitterId}" that could draw a mesh.`,
+        );
+      for (const [id, lent] of this.renderMeshOverrides)
+        if (lent === mesh) this.setRenderMesh(id, null);
+      this.renderMeshOverrides.set(emitterId, mesh);
+    } else this.renderMeshOverrides.delete(emitterId);
+    this.rebindObject(emitterId);
+  }
+
+  private rebindObject(emitterId: string): void {
     this.ensureViews();
+    for (let i = 0; i < this.effect.emitters.length; i++) {
+      const emitter = this.effect.emitters[i]!;
+      if (emitter.object && emitter.id === emitterId)
+        this.drawer.bindObjectMesh(this.emitterViews[i]!, emitter);
+    }
   }
 
   /**
@@ -471,7 +641,7 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
    */
   private syncEmissionGeometries(): void {
     for (const emitter of this.effect.emitters) {
-      if (emitter.spawn.shape !== "mesh") continue;
+      if (emitter.spawn.shape !== "mesh" || emitter.object) continue;
       const override = this.emissionOverrides.get(emitter.id);
       const provided =
         !override && emitter.spawn.meshAsset
@@ -554,6 +724,7 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     options: { preserveViews?: boolean } = {},
   ): ParticleEffectDefinition {
     this.effect = normalizeThreeVfxEffect(effect);
+    this.adoptDefinition();
     this.lightRevision++;
     this.runner.updateDefinition(this.cpuDefinition());
     this.rebuildGpuEmitters();
@@ -634,11 +805,8 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     this.lightCandidates.clear();
     if (!this.visible) return;
     this.ensureViews();
+    this.parameters.update(timeSeconds - this.startedAt);
     this.debugTransforms.length = 0;
-    updateEmitterLayerRanks(
-      this.runner.definition.emitters,
-      this.emitterLayerRanks,
-    );
     let visibleParticles = 0;
     let bloomSourceParticles = 0;
     let drawCalls = 0;
@@ -666,6 +834,7 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
         state,
         timeSeconds,
         this.runner.isActive,
+        view.parent,
       );
       const drawResult = this.drawer.drawEmitter(
         view,
@@ -692,26 +861,45 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
   private ensureViews(): void {
     for (let i = 0; i < this.effect.emitters.length; i++) {
       const emitter = this.runner.definition.emitters[i]!;
+      const before = this.emitterViews[i];
+      const override = this.renderGeometryOverrides.get(emitter.id) ?? null;
+      const generation = override?.generation ?? 0;
+      const { revision } = this.parameters;
+      if (
+        before &&
+        !updateViewSources(
+          before.checked,
+          emitter,
+          this.options,
+          this.effect,
+          generation,
+          revision,
+        )
+      )
+        continue;
       const context: ThreeViewBuildContext = {
         effect: this.effect,
-        renderGeometryOverride:
-          this.renderGeometryOverrides.get(emitter.id) ?? null,
+        root: this.root,
+        slots: this.slots,
+        parameterRevision: revision,
+        renderGeometryOverride: override,
       };
       const key = emitterStaticViewKey(emitter, this.options, context);
-      if (this.emitterViews[i]?.staticKey === key) continue;
+      if (before?.staticKey === key) continue;
       const view = createEmitterView(emitter, this.options, context);
-      if (this.emitterViews[i]) destroyEmitterView(this.emitterViews[i]!);
+      if (before) destroyEmitterView(before, this.options);
       this.emitterViews[i] = view;
-      if (view.instanced) this.root.add(view.instanced.mesh);
+      if (emitter.object) this.drawer.prepareObject(view, emitter);
     }
     while (this.emitterViews.length > this.effect.emitters.length) {
       const view = this.emitterViews.pop();
-      if (view) destroyEmitterView(view);
+      if (view) destroyEmitterView(view, this.options);
     }
   }
 
   private rebuildViews(): void {
-    for (const view of this.emitterViews) destroyEmitterView(view);
+    for (const view of this.emitterViews)
+      destroyEmitterView(view, this.options);
     this.emitterViews.length = 0;
   }
 
@@ -729,73 +917,67 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     instancedDrawCalls: number,
     legacyParticleDrawCalls: number,
   ): void {
-    const gpuCount = [...this.gpuEmitters.values()].reduce(
-      (sum, e) => sum + e.estimatedCount,
-      0,
-    );
-    this.stats.activeParticles = this.runner.stats.activeParticles + gpuCount;
-    this.stats.visibleParticles = visibleParticles + gpuCount;
-    this.stats.capacity =
-      this.runner.stats.capacity +
-      [...this.gpuEmitters.values()].reduce(
-        (sum, e) => sum + e.capacity - 1,
-        0,
+    let gpuCount = 0;
+    let gpuCapacity = 0;
+    if (this.gpuEmitters.size)
+      for (const e of this.gpuEmitters.values()) {
+        gpuCount += e.estimatedCount;
+        gpuCapacity += e.capacity - 1;
+      }
+    const { stats, features } = this;
+    stats.activeParticles = this.runner.stats.activeParticles + gpuCount;
+    stats.visibleParticles = visibleParticles + gpuCount;
+    stats.capacity = this.runner.stats.capacity + gpuCapacity;
+    stats.emittedLastFrame = this.runner.stats.emittedLastFrame;
+    stats.bloomSourceParticles = bloomSourceParticles + gpuCount;
+    stats.drawCalls = drawCalls + this.gpuEmitters.size;
+    stats.instancedDrawCalls = instancedDrawCalls + this.gpuEmitters.size;
+    stats.legacyParticleDrawCalls = legacyParticleDrawCalls;
+    stats.missingMeshRefs = this.collectMissingMeshRefs();
+    stats.missingMaterialRefs = this.collectMissingMaterialRefs();
+    features.begin();
+    features.addAll(this.simulationMessages);
+    if (this.hasGpuSimulation)
+      features.add(
+        "GPU counts are occupied-slot upper bounds, not live particle readback.",
       );
-    this.stats.emittedLastFrame = this.runner.stats.emittedLastFrame;
-    this.stats.bloomSourceParticles = bloomSourceParticles + gpuCount;
-    this.stats.drawCalls = drawCalls + this.gpuEmitters.size;
-    this.stats.instancedDrawCalls = instancedDrawCalls + this.gpuEmitters.size;
-    this.stats.legacyParticleDrawCalls = legacyParticleDrawCalls;
-    this.stats.missingMeshRefs = this.collectMissingMeshRefs();
-    this.stats.missingMaterialRefs = this.collectMissingMaterialRefs();
-    const materialUnsupported = this.emitterViews.flatMap(
-      (view) => view.unsupportedFeatures,
-    );
-    this.stats.unsupportedFeatures = [
-      ...this.simulationMessages,
-      ...(this.hasGpuSimulation
-        ? [
-            "GPU counts are occupied-slot upper bounds, not live particle readback.",
-          ]
-        : []),
-      ...collectThreeBackendSupport(this.effect).blockers.map(
-        (blocker) => `${blocker.path}: ${blocker.message}`,
-      ),
-      ...materialUnsupported,
-    ];
+    features.addAll(this.supportMessages);
+    for (const view of this.emitterViews)
+      features.addAll(view.unsupportedFeatures);
+    stats.unsupportedFeatures = features.end();
   }
 
-  private collectMissingMeshRefs(): ThreeVfxEffectStats["missingMeshRefs"] {
-    const missing: ThreeVfxEffectStats["missingMeshRefs"] = [];
+  private collectMissingMeshRefs(): ParticleMeshAssetRef[] {
+    const missing = this.missingMeshes;
+    missing.begin();
     for (const emitter of this.effect.emitters) {
-      if (emitter.mode === "mesh" && emitter.mesh.renderMode === "meshAsset") {
-        if (
-          emitter.mesh.asset &&
-          !this.renderGeometryOverrides.has(emitter.id) &&
-          !this.options.meshProvider?.getMeshGeometry(emitter.mesh.asset)
-        ) {
-          missing.push(emitter.mesh.asset);
-        }
-      }
       if (
+        emitter.mesh.asset &&
+        isMeshAssetEmitter(emitter) &&
+        !this.renderGeometryOverrides.has(emitter.id) &&
+        !(emitter.object && this.renderMeshOverrides.has(emitter.id)) &&
+        !this.options.meshProvider?.getMeshGeometry(emitter.mesh.asset)
+      )
+        missing.add(emitter.mesh.asset);
+      if (
+        !emitter.object &&
         emitter.spawn.shape === "mesh" &&
         emitter.spawn.meshAsset &&
         !this.emissionOverrides.has(emitter.id) &&
         !this.options.meshProvider?.getMeshGeometry(emitter.spawn.meshAsset)
-      ) {
-        missing.push(emitter.spawn.meshAsset);
-      }
+      )
+        missing.add(emitter.spawn.meshAsset);
     }
-    return missing;
+    return missing.end();
   }
 
-  private collectMissingMaterialRefs(): ThreeVfxEffectStats["missingMaterialRefs"] {
-    const missing = new Set<string>();
+  private collectMissingMaterialRefs(): string[] {
+    const missing = this.missingMaterials;
+    missing.begin();
     for (const view of this.emitterViews) {
-      if (view.missingMaterialRef) missing.add(view.missingMaterialRef);
-      if (view.trailResolution?.missingMaterialRef)
-        missing.add(view.trailResolution.missingMaterialRef);
+      missing.addOnce(view.missingMaterialRef);
+      missing.addOnce(view.trailResolution?.missingMaterialRef);
     }
-    return [...missing];
+    return missing.end();
   }
 }

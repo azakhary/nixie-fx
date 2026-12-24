@@ -13,10 +13,13 @@ import {
   PlaneGeometry,
   ShaderMaterial,
   Texture,
+  type Material,
 } from "three";
 import type { Vec3 } from "../../engine/math";
 import {
+  DEFAULT_EFFECT_LAYER,
   resolveParticleDepthWrite,
+  type ParticleEffectDefinition,
   type ParticleEmitterDefinition,
 } from "../../engine/particles";
 import { reverseGeometryWinding } from "./geometryWinding";
@@ -24,6 +27,7 @@ import {
   ThreeInstancedBillboardView,
   canUseInstancedBillboard,
 } from "./instancedBillboard";
+import { createThreeInstancedShaderView } from "./instancedShader";
 import {
   createThreeEmitterMaterial,
   createThreeTrailMaterial,
@@ -32,9 +36,16 @@ import {
   isThreeParticleMaterial,
 } from "./materialAdapter";
 import { createThreeTextureFrameSet } from "./textureFrames";
+import { codeMaterialKey } from "./codeMaterial";
+import { ThreeEffectAnchor } from "./effectSlots";
+import { ThreeRibbonGeometry } from "./ribbonGeometry";
 import type { ThreeVfxEffectInstanceOptions } from "./types";
 
-import type { ThreeEmitterView, ThreeViewBuildContext } from "./rendererState";
+import type {
+  ThreeEmitterView,
+  ThreeViewBuildContext,
+  ThreeViewSources,
+} from "./rendererState";
 const BASE_QUAD_GEOMETRY = new PlaneGeometry(1, 1);
 export function createEmitterView(
   emitter: ParticleEmitterDefinition,
@@ -66,8 +77,27 @@ export function createEmitterView(
     if (ownedGeometry && emitter.mesh.recomputeNormals) {
       ownedGeometry.computeVertexNormals();
     }
-    const pivotBoundsSize = geometryBoundsSize(viewGeometry);
-    const debugBounds = geometryDebugBounds(viewGeometry);
+    // An object keeps the origin of its mesh, and a buffer that the host
+    // rewrites has no bounds worth reading.
+    const pivotBoundsSize: Vec3 = emitter.object
+      ? [0, 0, 0]
+      : geometryBoundsSize(viewGeometry);
+    const debugBounds = emitter.object
+      ? { min: [0, 0, 0] as Vec3, max: [0, 0, 0] as Vec3 }
+      : geometryDebugBounds(viewGeometry);
+    const layer = emitter.render.layer ?? DEFAULT_EFFECT_LAYER;
+    const layerObject = options.layers?.[layer];
+    const slot = emitter.render.slot
+      ? context.slots.get(emitter.render.slot)
+      : undefined;
+    const anchor =
+      layerObject || slot ? new ThreeEffectAnchor(context.root, slot) : null;
+    if (anchor) {
+      (layerObject ?? context.root).add(anchor);
+      options.softParticles?.exclude(anchor);
+      cleanup.push(() => releaseAnchor(anchor, options));
+    }
+    const parent = anchor ?? context.root;
     // A host material (ThreeVfxMaterialProvider.getParticleMaterial) replaces
     // the whole built-in surface pipeline for this emitter: no texture frames,
     // no material graph, no instanced fast path — the host owns the look.
@@ -93,6 +123,15 @@ export function createEmitterView(
       for (const texture of material.ownedTextures) texture.dispose();
     });
     if (hostMaterial) material.material.dispose();
+    const code = hostMaterial ? null : (material.code ?? null);
+    const prepareMaterial = (target: Material, shaderId?: string): void => {
+      options.prepareMaterial?.(target, {
+        effectId: context.effect.id,
+        emitterId: emitter.id,
+        layer,
+        ...(shaderId ? { shaderId } : {}),
+      });
+    };
     const sourceMap = hostMaterial
       ? null
       : material.material instanceof ShaderMaterial
@@ -111,8 +150,9 @@ export function createEmitterView(
     cleanup.push(() => {
       for (const texture of textureFrames.ownedTextures) texture.dispose();
     });
-    const instanced =
-      options.renderAdapter && !hostMaterial
+    const instanced = emitter.object
+      ? null
+      : options.renderAdapter && !hostMaterial
         ? options.renderAdapter.createInstances(viewGeometry, material, emitter)
         : !hostMaterial && canUseInstancedBillboard(emitter, sourceMap)
           ? new ThreeInstancedBillboardView(
@@ -121,9 +161,18 @@ export function createEmitterView(
               emitter.maxParticles,
               emitter,
             )
-          : null;
+          : !hostMaterial
+            ? createThreeInstancedShaderView(
+                viewGeometry,
+                material,
+                emitter,
+                textureFrames,
+                options.programCache,
+              )
+            : null;
     const softParticleBinding =
       !hostMaterial &&
+      !code &&
       options.softParticles &&
       emitter.render.softParticles.enabled &&
       !materialBlendOverridesEmitter(
@@ -146,7 +195,17 @@ export function createEmitterView(
         );
       softParticleBinding.depth.track(instanced.mesh);
     }
-    if (instanced) cleanup.push(() => instanced.dispose());
+    if (instanced) {
+      cleanup.push(() => instanced.dispose());
+      instanced.mesh.castShadow = emitter.render.castShadow === true;
+      instanced.mesh.receiveShadow = emitter.render.receiveShadow === true;
+      const surface = instanced.mesh.material;
+      for (const item of Array.isArray(surface) ? surface : [surface]) {
+        prepareMaterial(item, emitter.render.material?.shaderId);
+        code?.prepared?.(item);
+      }
+      parent.add(instanced.mesh);
+    }
     const trailGeometry = new BufferGeometry();
     cleanup.push(() => trailGeometry.dispose());
     const trailResolution = options.renderAdapter
@@ -189,12 +248,27 @@ export function createEmitterView(
         for (const texture of trailTextureFrames.ownedTextures)
           texture.dispose();
       });
+    if (emitter.modules.trails && !emitter.object)
+      prepareMaterial(
+        trailMaterial,
+        emitter.advanced.trails.material?.shaderId,
+      );
     const trailMesh = new Mesh(trailGeometry, trailMaterial);
     trailMesh.frustumCulled = false;
     trailMesh.visible = false;
     return {
       key: emitterViewKey(emitter, hostMaterial ? "host" : material.key),
       staticKey: emitterStaticViewKey(emitter, options, context),
+      parent,
+      anchor,
+      ribbon: emitter.ribbon ? new ThreeRibbonGeometry() : null,
+      borrowed: null,
+      code,
+      prepareMaterial(target) {
+        prepareMaterial(target, emitter.render.material?.shaderId);
+        code?.prepared?.(target);
+      },
+      checked: createViewSources(),
       softParticleBinding,
       meshes: [],
       instanced,
@@ -232,6 +306,11 @@ export function createEmitterView(
         ...(emitter.render.softParticles.enabled && !options.softParticles
           ? [
               "render.softParticles: supply ThreeSoftParticleDepth and call prepare before the host render to enable scene-depth fading.",
+            ]
+          : []),
+        ...(emitter.render.softParticles.enabled && code
+          ? [
+              `${emitter.id}.render.softParticles: shader code fades against the scene by itself; the setting has no effect.`,
             ]
           : []),
         ...(trailResolution?.unsupportedFeatures ?? []),
@@ -301,6 +380,97 @@ export function materialGraphViewKey(graph: object | undefined): number {
   return id;
 }
 
+export function createViewSources(): ThreeViewSources {
+  return {
+    emitter: null,
+    graph: undefined,
+    graphBlend: undefined,
+    graphSide: undefined,
+    trailGraph: undefined,
+    hostMaterial: null,
+    hostGeometry: 0,
+    assetGeometry: null,
+    codeKey: "",
+    parameters: 0,
+  };
+}
+
+/**
+ * Notes what a view depends on. True if anything differs from the last time,
+ * so that the key, a long text, is not built in every frame.
+ */
+export function updateViewSources(
+  sources: ThreeViewSources,
+  emitter: ParticleEmitterDefinition,
+  options: ThreeVfxEffectInstanceOptions,
+  effect: ParticleEffectDefinition,
+  hostGeometry: number,
+  parameters: number,
+): boolean {
+  const { material } = emitter.render;
+  const trailMaterial = emitter.advanced.trails.material;
+  const graph = material
+    ? options.materialGraphProvider?.(material.shaderId)
+    : undefined;
+  const trailGraph = trailMaterial
+    ? options.materialGraphProvider?.(trailMaterial.shaderId)
+    : undefined;
+  const hostMaterial =
+    options.materialProvider?.getParticleMaterial?.(effect, emitter.id) ?? null;
+  const assetGeometry = emitterAssetGeometry(emitter, options);
+  const codeKey = codeMaterialKey(graph, options);
+  if (
+    sources.emitter === emitter &&
+    sources.graph === graph &&
+    // An editor changes these two in place.
+    sources.graphBlend === graph?.blend &&
+    sources.graphSide === graph?.side &&
+    sources.trailGraph === trailGraph &&
+    sources.hostMaterial === hostMaterial &&
+    sources.hostGeometry === hostGeometry &&
+    sources.assetGeometry === assetGeometry &&
+    sources.codeKey === codeKey &&
+    sources.parameters === parameters
+  )
+    return false;
+  sources.emitter = emitter;
+  sources.graph = graph;
+  sources.graphBlend = graph?.blend;
+  sources.graphSide = graph?.side;
+  sources.trailGraph = trailGraph;
+  sources.hostMaterial = hostMaterial;
+  sources.hostGeometry = hostGeometry;
+  sources.assetGeometry = assetGeometry;
+  sources.codeKey = codeKey;
+  sources.parameters = parameters;
+  return true;
+}
+
+export function isMeshAssetEmitter(
+  emitter: ParticleEmitterDefinition,
+): boolean {
+  return emitter.mode === "mesh" && emitter.mesh.renderMode === "meshAsset";
+}
+
+/** The authored mesh of the emitter, null while the provider has none. */
+export function emitterAssetGeometry(
+  emitter: ParticleEmitterDefinition,
+  options: ThreeVfxEffectInstanceOptions,
+): BufferGeometry | null {
+  return isMeshAssetEmitter(emitter) && emitter.mesh.asset
+    ? (options.meshProvider?.getMeshGeometry(emitter.mesh.asset) ?? null)
+    : null;
+}
+
+/** An object draws whatever geometry is current; others are built for one. */
+function swapsGeometry(emitter: ParticleEmitterDefinition): boolean {
+  return (
+    emitter.object === true &&
+    !emitter.mesh.flipWinding &&
+    !emitter.mesh.recomputeNormals
+  );
+}
+
 export function emitterStaticViewKey(
   emitter: ParticleEmitterDefinition,
   options: ThreeVfxEffectInstanceOptions,
@@ -321,9 +491,21 @@ export function emitterStaticViewKey(
     // Host injections are part of the view identity: a swapped render
     // geometry bumps its generation, and a (re)provided host material keys by
     // uuid, so stale views can never survive an injection change.
-    context.renderGeometryOverride
+    context.renderGeometryOverride && !swapsGeometry(emitter)
       ? `hostgeo:${context.renderGeometryOverride.generation}`
       : "",
+    // A mesh that loads later replaces the placeholder.
+    swapsGeometry(emitter)
+      ? "object"
+      : (emitterAssetGeometry(emitter, options)?.uuid ?? ""),
+    Number(emitter.ribbon !== undefined),
+    emitter.render.slot ?? "",
+    emitter.render.layer ?? "",
+    Number(emitter.render.castShadow === true),
+    Number(emitter.render.receiveShadow === true),
+    context.parameterRevision,
+    codeMaterialKey(materialGraph, options),
+    materialGraph?.code ? cachedMaterialKey(emitter.render.material) : "",
     hostMaterial ? `hostmat:${hostMaterial.uuid}` : "",
     Number(emitter.mesh.flipWinding),
     Number(emitter.mesh.recomputeNormals),
@@ -383,9 +565,76 @@ export function hideViewMeshes(
   }
 }
 
-export function destroyEmitterView(view: ThreeEmitterView): void {
+function releaseAnchor(
+  anchor: ThreeEffectAnchor,
+  options: ThreeVfxEffectInstanceOptions,
+): void {
+  anchor.removeFromParent();
+  options.softParticles?.include(anchor);
+}
+
+/**
+ * Puts a mesh of the host where the mesh of an object emitter was, with the
+ * same material and shadows; null brings the own mesh back. The mesh keeps its
+ * geometry, transform and culling.
+ */
+export function borrowObjectMesh(
+  view: ThreeEmitterView,
+  mesh: Mesh | null,
+): void {
+  const { borrowed } = view;
+  if ((borrowed?.mesh ?? null) === mesh) return;
+  view.debugTransform = undefined;
+  const own = borrowed?.own ?? view.meshes[0]!;
+  if (borrowed) {
+    const { mesh: before } = borrowed;
+    if (before.parent === view.parent) before.removeFromParent();
+    before.material = borrowed.material;
+    before.customDepthMaterial = borrowed.customDepthMaterial;
+    before.customDistanceMaterial = borrowed.customDistanceMaterial;
+    before.castShadow = borrowed.castShadow;
+    before.receiveShadow = borrowed.receiveShadow;
+    before.renderOrder = borrowed.renderOrder;
+    before.visible = borrowed.visible;
+    view.borrowed = null;
+    view.meshes[0] = own;
+  }
+  if (!mesh) {
+    view.parent.add(own);
+    return;
+  }
+  view.borrowed = {
+    mesh,
+    own,
+    material: mesh.material,
+    customDepthMaterial: mesh.customDepthMaterial,
+    customDistanceMaterial: mesh.customDistanceMaterial,
+    castShadow: mesh.castShadow,
+    receiveShadow: mesh.receiveShadow,
+    renderOrder: mesh.renderOrder,
+    visible: mesh.visible,
+  };
+  mesh.material = own.material;
+  mesh.customDepthMaterial = own.customDepthMaterial;
+  mesh.customDistanceMaterial = own.customDistanceMaterial;
+  mesh.castShadow = own.castShadow;
+  mesh.receiveShadow = own.receiveShadow;
+  mesh.renderOrder = own.renderOrder;
+  mesh.visible = own.visible;
+  view.softParticleBinding?.depth.track(mesh);
+  own.removeFromParent();
+  view.parent.add(mesh);
+  view.meshes[0] = mesh;
+}
+
+export function destroyEmitterView(
+  view: ThreeEmitterView,
+  options: ThreeVfxEffectInstanceOptions,
+): void {
+  if (view.borrowed) borrowObjectMesh(view, null);
   for (const mesh of view.meshes) {
     mesh.removeFromParent();
+    if (view.hostMaterial) continue;
     if (Array.isArray(mesh.material)) {
       for (const material of mesh.material) material.dispose();
     } else {
@@ -394,6 +643,8 @@ export function destroyEmitterView(view: ThreeEmitterView): void {
   }
   view.meshes.length = 0;
   view.instanced?.dispose();
+  view.ribbon?.dispose();
+  if (view.anchor) releaseAnchor(view.anchor, options);
   view.trailMesh.removeFromParent();
   view.trailGeometry.dispose();
   view.trailMaterial.dispose();

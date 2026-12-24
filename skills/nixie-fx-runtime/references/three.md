@@ -22,6 +22,8 @@ Every provider is OPTIONAL: an effect that references no file assets — for exa
 - `textureProvider` when effects reference texture files. Preload before spawning; `getTexture` must be synchronous.
 - `meshProvider` when mesh-mode emitters reference prepared mesh assets. Resolve to `BufferGeometry`; raw FBX or other authoring formats are not runtime inputs.
 - `materialGraphProvider` when emitters use non-default materials. Parse exported `.material` JSON into `ShaderGraph` objects keyed by graph ID and return them by shader ID.
+- `shaderIncludeProvider` when the manifest lists `shaderInclude` assets. Return the text of a `.glsl` file by its path, synchronously.
+- `globalUniforms` when a shader material has params with `scope: "global"`. Pass the host's own uniform objects; they are shared, not copied.
 
 ```ts
 const textureProvider: ThreeVfxTextureProvider = {
@@ -79,6 +81,8 @@ Call `vfx.setCamera(nextCamera)` when the host replaces its camera. Do not call 
 Use the instance for lifecycle, transforms, runtime parameters, render order, and visibility. Let NixieFX own only the group and particle objects it creates; keep scene, camera, clock, post-processing, URLs, and caches host-owned.
 
 ## Diagnostics and cleanup
+
+In tools, set `onShaderDiagnostics` to get compiler errors of shader materials by section and line. Leave it out of a finished game, because it waits for each compile. Draw every effect once behind the loading screen, so that no shader compiles during play.
 
 Inspect `vfx.stats` for missing mesh or material references and unsupported features. Confirm the manifest's `three3d` support before creating the effect.
 
