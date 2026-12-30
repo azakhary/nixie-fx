@@ -22,6 +22,8 @@ for (const required of [
   "package.json",
   "dist/index.js",
   "dist/index.d.ts",
+  "dist/components.js",
+  "dist/components.d.ts",
   "dist/project.js",
   "dist/project.d.ts",
   "dist/materials.js",

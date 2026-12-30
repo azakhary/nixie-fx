@@ -1,3 +1,4 @@
+export type { ThreeSlotLocalPatch } from "./effectSlots";
 export * from "./emissionGeometry";
 export * from "./renderer";
 export * from "./textureStore";

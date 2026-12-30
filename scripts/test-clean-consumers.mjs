@@ -24,12 +24,48 @@ try {
   const tarball = await packActualArtifact(temporaryRoot);
   const consumers = [
     {
+      name: "components-three-r187",
+      dependencies: { three: "0.187.0", "@types/three": "0.187.0" },
+      lib: ["ES2022", "DOM"],
+      module: "ESNext",
+      moduleResolution: "Bundler",
+      typeSource: `
+import { prepareComponents } from "nixie-fx/components";
+import { ThreeVfxRenderer } from "nixie-fx/three";
+import { createDefaultParticleEffect } from "nixie-fx";
+declare const renderer: ThreeVfxRenderer;
+const effect = createDefaultParticleEffect();
+const instance = renderer.createEffect(effect);
+const components = await prepareComponents({});
+const driver = components.create(effect, instance);
+driver.sample(0, 1, {});
+instance.advanceTo(0);
+driver.dispose();
+components.dispose();
+`,
+      runtimeSource: `
+import { prepareComponents } from "nixie-fx/components";
+import { REVISION } from "three";
+if (REVISION !== "187") throw new Error("Expected r187");
+const lib = await prepareComponents({ "components/hello.mjs": "export function sample(ctx, out) { out.request('pulse', [ctx.time]) }" });
+const component = { id: "example", script: "components/hello.mjs", writes: [], requests: ["pulse"] };
+const driver = lib.create({components:[component]}, {});
+const [request] = driver.sample(0.37, 0, {});
+if (request?.kind !== "pulse" || request.data[0] !== 0.37) throw new Error("Component request was lost.");
+lib.dispose();
+`,
+    },
+    {
       name: "core-export-no-peers",
       dependencies: {},
       lib: ["ES2022"],
       module: "NodeNext",
       moduleResolution: "NodeNext",
       typeSource: `
+import { prepareComponents, type ComponentDriver } from "nixie-fx/components";
+void prepareComponents;
+declare const driver: ComponentDriver;
+void driver;
 import {
   ParticleEffectRunner,
   createDefaultParticleEffect,
@@ -62,6 +98,14 @@ void normalizeProjectSettings;
 `,
       runtimeSource: `
 import { createRequire } from "node:module";
+import { prepareComponents } from "nixie-fx/components";
+const library = await prepareComponents({"probe.mjs": "export function sample(ctx, out) { out.request('test', [ctx.time]) }"});
+const driver = library.create(
+  {components:[{id:"probe",script:"probe.mjs",writes:[],requests:["test"]}]},
+  {setParameter(){},clearParameter(){},setSlotLocal(){}}
+);
+if (driver.sample(0.5, 0, {})[0]?.data[0] !== 0.5) throw new Error("Component did not sample.");
+library.dispose();
 import { ParticleEffectRunner, createDefaultParticleEffect } from "nixie-fx";
 import { compileVfxExport, loadVfxExportBundle } from "nixie-fx/export";
 import { EDITOR_PROJECT_FILE_NAME } from "nixie-fx/project";

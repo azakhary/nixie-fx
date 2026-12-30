@@ -1,6 +1,6 @@
 ---
 name: nixie-fx-authoring
-description: Create, modify, validate, and export NixieFX particle-effect projects for the public editor and runtimes. Use when an agent needs to locate or initialize vfx-editor.prj, create an effect with the nixie-fx CLI, edit effect JSON, organize textures materials or meshes, diagnose validation and backend-support reports, export out/vfx, or prepare an effect for visual review in the NixieFX editor.
+description: Create, modify, validate, and export NixieFX particle-effect projects for the public editor and runtimes. Use when an agent needs to locate or initialize vfx-editor.prj, create an effect with the nixie-fx CLI, edit effect JSON, organize textures materials or meshes, diagnose validation and backend-support reports, export out/vfx, or prepare an effect for visual review in the NixieFX editor. Use for Animator tracks, attached JavaScript, preview renderer packs and local prefab MCP tools.
 ---
 
 # NixieFX Authoring
@@ -8,6 +8,8 @@ description: Create, modify, validate, and export NixieFX particle-effect projec
 Author project data with generated defaults, validate every change, and use the real editor for visual judgment.
 
 ## Workflow
+
+For Three prefabs, follow [the prefab workflow](references/prefabs.md) before changing the project version, editing tracks or attaching code.
 
 1. Locate the intended `vfx-editor.prj` within the user-scoped folder. Do not search or modify unrelated projects.
 2. Read [project-format.md](references/project-format.md). If the project is missing, initialize its manifest from the bundled template and replace every marked value.
@@ -41,7 +43,7 @@ Author project data with generated defaults, validate every change, and use the 
    npx nixie-fx export-status .
    ```
 
-10. Open [nixiefx.com/editor](https://nixiefx.com/editor/) in a Chromium-compatible browser, choose **Open Folder**, and select the folder containing `vfx-editor.prj`. Inspect the intended backend preview and refine the effect. Schema validation is not visual approval.
+10. Open the matching editor build (use [the public editor](https://nixiefx.com/editor/) only for compatible projects) in a Chromium-compatible browser, choose **Open Folder**, and select the folder containing `vfx-editor.prj`. Inspect the intended backend preview and refine the effect. Schema validation is not visual approval.
 
 ## Authoring rules
 

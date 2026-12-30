@@ -163,6 +163,21 @@ export function normalizeParameterKeys(
     .sort((a, b) => a[0] - b[0]);
 }
 
+/** Index of the left key between the curve bounds, preferring the last of equal keys. */
+export function effectCurveSegment(
+  keys: readonly VfxEffectParameterKey[],
+  timeSeconds: number,
+): number {
+  let low = 0;
+  let high = keys.length - 1;
+  while (high - low > 1) {
+    const middle = (low + high) >> 1;
+    if (keys[middle]![0] <= timeSeconds) low = middle;
+    else high = middle;
+  }
+  return low;
+}
+
 /** The value of a curve at a time of the effect. 0 without keys. */
 export function sampleEffectParameterCurve(
   curve: VfxEffectParameterCurve,
@@ -174,15 +189,9 @@ export function sampleEffectParameterCurve(
   if (timeSeconds <= keys[0]![0]) return keys[0]![1];
   // A key counts from its own time on, also where two share one.
   if (timeSeconds >= keys[last]![0]) return keys[last]![1];
-  let low = 0;
-  let high = last;
-  while (high - low > 1) {
-    const middle = (low + high) >> 1;
-    if (keys[middle]![0] <= timeSeconds) low = middle;
-    else high = middle;
-  }
+  const low = effectCurveSegment(keys, timeSeconds);
   const from = keys[low]!;
-  const to = keys[high]!;
+  const to = keys[low + 1]!;
   if (mode === "step") return from[1];
   let t = (timeSeconds - from[0]) / (to[0] - from[0]);
   if (mode === "smooth") t = t * t * (3 - 2 * t);

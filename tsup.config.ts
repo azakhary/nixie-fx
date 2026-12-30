@@ -15,6 +15,7 @@ export default defineConfig([
     ...shared,
     entry: {
       index: "src/index.ts",
+      components: "src/components.ts",
       project: "src/project.ts",
       materials: "src/materials.ts",
       pixi: "src/pixi.ts",

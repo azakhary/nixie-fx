@@ -1,4 +1,5 @@
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { runPrefabCommand } from "./prefabCommands";
 import { homedir } from "node:os";
 import {
   basename,
@@ -17,6 +18,9 @@ import {
 } from "../engine/particles";
 import { writeVfxExportFromProject } from "../export/nodeWriter";
 import { compareVfxExportToSources } from "../export/status";
+import { nodeExportIo } from "../export/nodeExportIo";
+import { readComponentSource } from "../export/componentSources";
+import { normalizeEffectComponents } from "../engine/effectComponents";
 import type {
   VfxExportBlocker,
   VfxValidationIssue,
@@ -71,6 +75,13 @@ Usage:
   nixie-fx validate [project-folder]
   nixie-fx export [project-folder]
   nixie-fx export-status [project-folder]
+  nixie-fx prefab <operation> <project-folder> [json or stage ID]
+  nixie-fx mcp <project-folder>
+
+Prefab operations:
+  inspect, validate, diagnostics, edit-track, attach-component, stage-pack
+  Writing tools stage changes for review only. Close the editor before
+  applying a reviewed change with nixie-fx prefab apply <folder> <stage ID>.
 
 export-status compares the authored effects with the exported bundle and
 prints one line per effect (exported / stale / unexported) plus exported
@@ -88,6 +99,8 @@ export async function runNixieFxCli(
   const cwd = resolve(environment.cwd ?? process.cwd());
 
   try {
+    if (argv[0] === "prefab" || argv[0] === "mcp")
+      return await runPrefabCommand(argv, cwd, stdout);
     const command = parseCliCommand(argv);
     if (command.kind === "help") {
       stdout(HELP);
@@ -294,6 +307,10 @@ async function validateProject(
     emitValidation(validation, stdout, stderr, source.relativePath);
   }
 
+  await componentDigests(loaded, sources, (message) => {
+    errorCount++;
+    stderr(message);
+  });
   const summary = `Validated ${sources.length} effect${sources.length === 1 ? "" : "s"}: ${errorCount} error${errorCount === 1 ? "" : "s"}, ${warningCount} warning${warningCount === 1 ? "" : "s"}.`;
   if (errorCount > 0) {
     stderr(summary);
@@ -331,6 +348,40 @@ async function exportProject(
   return 0;
 }
 
+async function componentDigests(
+  loaded: LoadedProject,
+  sources: EffectSource[],
+  onError?: (message: string) => void,
+): Promise<Record<string, string>> {
+  const assetRoot = resolveConfiguredDirectory(
+    loaded.root,
+    loaded.project.settings.assetRootPath,
+  );
+  const digests: Record<string, string> = Object.create(null);
+  const scripts = new Set<string>();
+  for (const source of sources) {
+    const value = source.value as { components?: unknown } | null;
+    for (const { script } of normalizeEffectComponents(value?.components)) {
+      scripts.add(script);
+    }
+  }
+  for (const script of scripts) {
+    try {
+      const snapshot = await readComponentSource(
+        assetRoot,
+        script,
+        nodeExportIo,
+      );
+      digests[script] = snapshot.sha256;
+    } catch (error) {
+      onError?.(
+        `${script}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  return digests;
+}
+
 async function reportExportStatus(
   loaded: LoadedProject,
   stdout: (line: string) => void,
@@ -352,6 +403,7 @@ async function reportExportStatus(
       path: source.relativePath,
       source: source.value,
     })),
+    await componentDigests(loaded, sources),
   );
 
   stdout(

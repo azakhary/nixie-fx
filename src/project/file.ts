@@ -5,12 +5,12 @@ import {
 } from "./settings";
 
 export const EDITOR_PROJECT_KIND = "project";
-export const EDITOR_PROJECT_VERSION = 1;
+export const EDITOR_PROJECT_VERSION = 2;
 
 export interface EditorProjectFile {
   app: typeof EDITOR_PROJECT_APP_ID;
   kind: typeof EDITOR_PROJECT_KIND;
-  version: typeof EDITOR_PROJECT_VERSION;
+  version: 1 | typeof EDITOR_PROJECT_VERSION;
   id: string;
   name: string;
   settings: EditorProjectSettings;
@@ -30,7 +30,7 @@ export function normalizeEditorProjectFile(value: unknown): EditorProjectFile {
   ) {
     throw new Error(`Project file is not a ${EDITOR_PROJECT_APP_ID} project`);
   }
-  if (value.version !== EDITOR_PROJECT_VERSION) {
+  if (value.version !== 1 && value.version !== EDITOR_PROJECT_VERSION) {
     throw new Error("Unsupported project file version");
   }
 
@@ -52,7 +52,7 @@ export function normalizeEditorProjectFile(value: unknown): EditorProjectFile {
   return {
     app: EDITOR_PROJECT_APP_ID,
     kind: EDITOR_PROJECT_KIND,
-    version: EDITOR_PROJECT_VERSION,
+    version: value.version,
     id,
     name,
     settings: normalizeProjectSettings(value.settings),

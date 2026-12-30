@@ -10,13 +10,14 @@ export function normalizeThreeVfxEffect(
     return normalizeParticleEffect({
       app: "vfx-editor",
       kind: "particle-effect",
-      version: 1,
+      version: value.version,
       targetProfile: value.targetProfile,
       id: value.id,
       name: value.name,
       timeline: value.timeline,
       parameters: value.parameters,
       slots: value.slots,
+      components: value.components,
       emitters: value.emitters,
     });
   }
@@ -31,6 +32,8 @@ function isExportedEffect(value: unknown): value is {
   timeline?: unknown;
   parameters?: unknown;
   slots?: unknown;
+  version?: unknown;
+  components?: unknown;
   emitters?: unknown;
 } {
   return Boolean(

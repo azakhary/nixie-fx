@@ -35,6 +35,10 @@ import {
   type VfxEffectParameter,
 } from "./effectParameters";
 import {
+  normalizeEffectComponents,
+  type VfxEffectComponent,
+} from "./effectComponents";
+import {
   normalizeEffectSlots,
   normalizeHostName,
   type VfxEffectSlot,
@@ -550,15 +554,17 @@ export interface ParticleEmitterDefinition {
 export interface ParticleEffectDefinition {
   app: "vfx-editor";
   kind: "particle-effect";
-  version: 1 | 2;
+  version: 1 | 2 | 3;
   targetProfile: VfxTargetProfile;
   id: string;
   name: string;
   timeline: ParticleEffectTimelineDefinition;
   /** Values that materials read and the host may drive. */
   parameters?: VfxEffectParameter[];
-  /** Places that the host moves. */
+  /** Local animated poses or world transforms supplied by the host. */
   slots?: VfxEffectSlot[];
+  /** Inert attachment descriptions. Execution requires a separate component host. */
+  components?: VfxEffectComponent[];
   emitters: ParticleEmitterDefinition[];
 }
 
@@ -1156,16 +1162,21 @@ export function normalizeParticleEffect(
   applyLegacyTimelineGrouping(source.timeline, emitters, timeline);
   const parameters = normalizeEffectParameters(source.parameters);
   const slots = normalizeEffectSlots(source.slots);
+  const components = normalizeEffectComponents(source.components);
+  const prefab =
+    components.length > 0 ||
+    slots.some((slot) => slot.parentId || slot.animation);
   return {
     app: "vfx-editor",
     kind: "particle-effect",
-    version: emitters.some((e) => e.simulation) ? 2 : 1,
+    version: prefab ? 3 : emitters.some((e) => e.simulation) ? 2 : 1,
     targetProfile: normalizeTargetProfile(source.targetProfile),
     id: safeId(source.id, "particle-effect"),
     name: safeString(source.name, "Particle Effect"),
     timeline,
     ...(parameters.length ? { parameters } : {}),
     ...(slots.length ? { slots } : {}),
+    ...(components.length ? { components } : {}),
     emitters,
   };
 }

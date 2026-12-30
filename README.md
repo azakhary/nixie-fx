@@ -10,6 +10,8 @@ deterministic simulation with renderer adapters for PixiJS and Three.js.
 [Agent skills](https://nixiefx.com/skills/) ·
 [npm](https://www.npmjs.com/package/nixie-fx)
 
+For effect prefabs in 0.1.27 and later, see [Three components](docs/effect-components.md), [MCP and CLI](docs/prefab-tools.md) and [Animator authoring](skills/nixie-fx-authoring/references/prefabs.md).
+
 The editor project and the exported game bundle are intentionally different:
 games consume the generated `out/vfx` directory, not the editable `.prj`
 workspace.

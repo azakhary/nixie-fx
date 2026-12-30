@@ -540,3 +540,249 @@ describe("ribbons", () => {
     expect(first.distanceTo(last)).toBeLessThan(1e-6);
   });
 });
+
+describe("slot animator", () => {
+  const slots = [
+    {
+      id: "child",
+      parentId: "rock",
+      preview: { position: [1, 2, 0], scale: [-1, 1, 1] },
+    },
+    {
+      id: "rock",
+      animation: {
+        "position.y": {
+          mode: "linear",
+          keys: [
+            [0, 5],
+            [0.5, 0],
+            [0.5, -0.05],
+            [1, -0.05],
+          ],
+        },
+        "rotation.z": {
+          mode: "linear",
+          keys: [
+            [0, 0],
+            [1, 180],
+          ],
+        },
+        "pivot.x": {
+          mode: "linear",
+          keys: [
+            [0, 0],
+            [1, 2],
+          ],
+        },
+        visible: {
+          mode: "step",
+          keys: [
+            [0, 1],
+            [0.6, 0],
+            [0.8, 1],
+          ],
+        },
+      },
+    },
+  ];
+  const emitters = [
+    objectEmitter("body", { render: { slot: "child", layer: "solid" } }),
+  ];
+  const child = new Matrix4().makeScale(-1, 1, 1).setPosition(1, 2, 0);
+
+  it("samples the moving pivot, signed child and contact step independently of draw layer", () => {
+    const layer = new Group();
+    layer.position.set(40, 55, 2);
+    const { instance, scene } = setup(
+      { slots, emitters },
+      { layers: { solid: layer } },
+    );
+    scene.add(layer);
+    instance.setRenderGeometry("body", new PlaneGeometry());
+    instance.pause();
+    instance.advanceTo(0.5);
+    scene.updateMatrixWorld();
+    const expected = instance.root.matrixWorld
+      .clone()
+      .multiply(new Matrix4().makeTranslation(1, -0.05, 0))
+      .multiply(new Matrix4().makeRotationZ(Math.PI / 2))
+      .multiply(new Matrix4().makeTranslation(-1, 0, 0))
+      .multiply(child);
+    const out = new Matrix4();
+    expect(instance.getSlotMatrixWorld("child", out)).toBe(true);
+    expect(out.determinant()).toBeLessThan(0);
+    out.elements.forEach((v, i) =>
+      expect(v).toBeCloseTo(expected.elements[i], 10),
+    );
+    const anchor = layer.children[0]!;
+    expect(anchor.matrixWorld.elements).toEqual(out.elements);
+    instance.advanceTo(0.6);
+    scene.updateMatrixWorld();
+    expect(anchor.visible).toBe(false);
+    expect(instance.isSlotVisible("child")).toBe(false);
+    instance.setSlotVisible("child", true);
+    expect(instance.isSlotVisible("child")).toBe(false);
+    instance.seek(0.8);
+    expect(instance.isSlotVisible("child")).toBe(true);
+    instance.advanceTo(0.5);
+    scene.updateMatrixWorld();
+    expect(anchor.matrixWorld.elements).toEqual(out.elements);
+    expect(anchor.visible).toBe(true);
+  });
+
+  it("applies late host changes through descendants, releases to the current curve and clears pooled holds", () => {
+    const { instance, scene, meshes } = setup({ slots, emitters });
+    instance.setRenderGeometry("body", new PlaneGeometry());
+    instance.seek(0.5);
+    const mesh = meshes()[0]!;
+    const original = new Matrix4();
+    instance.getSlotMatrixWorld("child", original);
+    const hold = new Matrix4().makeTranslation(21, 34, 0);
+    const patch = { "position.x": 10 };
+    instance.setSlotLocal("child", patch);
+    patch["position.x"] = 42;
+    instance.setSlot("rock", hold);
+    hold.identity();
+    scene.updateMatrixWorld();
+    expect(mesh.matrixWorld.elements).toEqual(
+      new Matrix4().makeScale(-1, 1, 1).setPosition(31, 36, 0).elements,
+    );
+    instance.setSlotLocal("child", { "position.z": 7 });
+    scene.updateMatrixWorld();
+    expect(mesh.matrixWorld.elements).toEqual(
+      new Matrix4().makeScale(-1, 1, 1).setPosition(22, 36, 7).elements,
+    );
+    instance.setSlot("child", hold);
+    instance.setSlotVisible("rock", false);
+    scene.updateMatrixWorld();
+    expect(mesh.matrixWorld.elements).toEqual(hold.elements);
+    expect(mesh.parent!.visible).toBe(false);
+    instance.clearSlotOverrides();
+    scene.updateMatrixWorld();
+    expect(mesh.matrixWorld.elements).toEqual(original.elements);
+    expect(mesh.parent!.visible).toBe(true);
+    instance.setSlot("rock", hold);
+    instance.update(0.1);
+    instance.setSlot("rock", null);
+    expect(instance.isSlotVisible("child")).toBe(false);
+    instance.seek(0.5);
+    scene.updateMatrixWorld();
+    expect(mesh.matrixWorld.elements).toEqual(original.elements);
+  });
+
+  it("honors the effect start offset and reproduces the same absolute pose after looping", () => {
+    const { renderer } = setup({ emitters: [] });
+    const pose = new Matrix4();
+    const instance = renderer.createEffect(
+      { slots, emitters },
+      { timeSeconds: 10 },
+    );
+    instance.update(0.5);
+    instance.getSlotMatrixWorld("child", pose);
+    const initial = pose.clone();
+    for (const hz of [30, 60, 120]) {
+      instance.restart();
+      for (let tick = 0; tick < hz / 2; tick++)
+        instance.advanceTo((tick + 1) / hz);
+      instance.getSlotMatrixWorld("child", pose);
+      expect(pose.elements).toEqual(initial.elements);
+    }
+  });
+
+  it("keeps hold identity on hot reload and rejects malformed parent graphs", () => {
+    const { instance, scene, meshes } = setup({ slots, emitters });
+    instance.setRenderGeometry("body", new PlaneGeometry());
+    instance.seek(0.5);
+    const mesh = meshes()[0]!;
+    instance.setSlot("rock", new Matrix4().makeTranslation(10, 0, 0));
+    const updated = [
+      { id: "child", parentId: "rock", preview: { position: [2, 0, 0] } },
+      { id: "rock" },
+    ];
+    instance.updateDefinition(
+      { slots: updated, emitters },
+      { preserveViews: true },
+    );
+    instance.update(0);
+    scene.updateMatrixWorld();
+    expect(meshes()[0]).toBe(mesh);
+    expect(mesh.matrixWorld.elements[12]).toBeCloseTo(12);
+    expect(() =>
+      instance.updateDefinition({
+        slots: [
+          { id: "a", parentId: "b" },
+          { id: "b", parentId: "a" },
+        ],
+      }),
+    ).toThrow(/cycle/i);
+    expect(() =>
+      instance.updateDefinition({ slots: [{ id: "a", parentId: "gone" }] }),
+    ).toThrow(/unknown parent/i);
+    instance.update(0);
+    scene.updateMatrixWorld();
+    expect(mesh.matrixWorld.elements[12]).toBeCloseTo(12);
+    instance.updateDefinition(
+      { slots: [{ id: "child" }], emitters },
+      { preserveViews: true },
+    );
+    expect(instance.getSlotMatrixWorld("rock", new Matrix4())).toBe(false);
+  });
+
+  it("rebinds a removed then restored slot even before an intervening draw", () => {
+    const { instance, scene, meshes } = setup({ slots, emitters });
+    instance.setRenderGeometry("body", new PlaneGeometry());
+    instance.seek(0.5);
+    instance.setSlot("child", new Matrix4().makeTranslation(888, 0, 0));
+    instance.updateDefinition({ emitters: [] }, { preserveViews: true });
+    instance.updateDefinition({ slots, emitters }, { preserveViews: true });
+    instance.update(0);
+    scene.updateMatrixWorld();
+    const out = new Matrix4();
+    instance.getSlotMatrixWorld("child", out);
+    expect(meshes()[0]!.matrixWorld.elements).toEqual(out.elements);
+  });
+
+  it("releases host uniform holds to component values, then to the current curve", () => {
+    const { instance, meshes } = setup({
+      parameters: [
+        {
+          name: "age",
+          type: "float",
+          default: 0,
+          curves: [
+            {
+              mode: "linear",
+              keys: [
+                [0, 0],
+                [1, 1],
+              ],
+            },
+          ],
+        },
+        { name: "tint", type: "color", default: [1, 1, 1, 1] },
+      ],
+      emitters: [objectEmitter("body")],
+    });
+    instance.setRenderGeometry("body", new PlaneGeometry());
+    const uniforms = uniformsOf(meshes()[0]!);
+    instance.setComponentParameter("age", 3);
+    instance.seek(0.35);
+    expect(uniforms.age!.value).toBe(3);
+    instance.setParameter("age", 5);
+    instance.setComponentParameter("age", 4);
+    instance.advanceTo(0.6);
+    expect(uniforms.age!.value).toBe(5);
+    instance.clearParameter("age");
+    expect(uniforms.age!.value).toBe(4);
+    instance.setComponentParameter("age", null);
+    expect(uniforms.age!.value).toBeCloseTo(0.6);
+    const tint = [1, 0.2, 0.3, 0.4];
+    instance.setComponentParameter("tint", tint);
+    tint[0] = 0;
+    instance.setParameter("tint", [0, 0, 0, 1]);
+    instance.clearParameter("tint");
+    expect(uniforms.tint!.value).toEqual(new Vector4(1, 0.2, 0.3, 0.4));
+    instance.setComponentParameter("tint", null);
+    expect(uniforms.tint!.value).toEqual(new Vector4(1, 1, 1, 1));
+  });
+});

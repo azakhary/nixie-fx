@@ -4,6 +4,7 @@ export * from "./engine/particleModuleSettings";
 export * from "./engine/particles";
 export * from "./engine/effectParameters";
 export * from "./engine/effectSlots";
+export * from "./engine/effectComponents";
 export * from "./engine/emitterRibbon";
 export {
   prepareParticleCurve,

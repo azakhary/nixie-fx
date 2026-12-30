@@ -31,7 +31,7 @@ import type {
 } from "./types";
 
 import { ThreeEffectParameters } from "./effectParameters";
-import { ThreeEffectSlots } from "./effectSlots";
+import { ThreeEffectSlots, type ThreeSlotLocalPatch } from "./effectSlots";
 import { ThreeEmitterDrawer } from "./emitterDraw";
 import {
   createEmitterView,
@@ -251,9 +251,10 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
   }
 
   /** Everything that follows from the definition and not from the time. */
-  private adoptDefinition(): void {
-    this.parameters.define(this.effect.parameters);
-    this.slots.define(this.effect);
+  private adoptDefinition(effect = this.effect): void {
+    this.slots.define(effect);
+    this.effect = effect;
+    this.parameters.define(effect.parameters);
     updateEmitterLayerRanks(this.effect.emitters, this.emitterLayerRanks);
     this.supportMessages = collectThreeBackendSupport(this.effect).blockers.map(
       (blocker) => `${blocker.path}: ${blocker.message}`,
@@ -268,17 +269,50 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     this.parameters.set(name, value);
   }
 
-  /** Gives a parameter back to its curve or default. */
+  /** Component output yields to a host hold. Null restores the authored value. */
+  setComponentParameter(
+    name: string,
+    value: number | ArrayLike<number> | null,
+  ): void {
+    this.parameters.setComponent(name, value);
+  }
+
+  /** Gives a parameter back to its component, curve or default. */
   clearParameter(name: string): void {
     this.parameters.clear(name);
   }
 
   /**
    * Puts a slot at a matrix in the world, whatever the place of the effect.
-   * The matrix is copied. Null gives back the authored preview place.
+   * The matrix is copied. Null restores the sampled slot and its parent.
    */
   setSlot(id: string, matrixWorld: Matrix4 | null): void {
     this.slots.set(id, matrixWorld);
+  }
+
+  /** Hold local channels over their curves. Each call replaces the patch.
+   * Use null to resume animation. World-space setSlot takes precedence. */
+  setSlotLocal(id: string, patch: ThreeSlotLocalPatch | null): void {
+    this.slots.setLocal(id, patch);
+  }
+
+  /** Read the evaluated world transform without exposing a mutable slot. */
+  getSlotMatrixWorld(id: string, out: Matrix4): boolean {
+    const slot = this.slots.get(id);
+    if (!slot) return false;
+    slot.world(this.root, out);
+    return true;
+  }
+
+  /** Visibility of the slot hierarchy within this effect. */
+  isSlotVisible(id: string): boolean {
+    this.slots.resolve();
+    return this.visible && this.slots.get(id)?.visible === true;
+  }
+
+  /** Release world, local and visibility holds before reusing a pooled effect. */
+  clearSlotOverrides(): void {
+    this.slots.clearOverrides();
   }
 
   setSlotVisible(id: string, visible: boolean): void {
@@ -723,8 +757,7 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
     effect: unknown,
     options: { preserveViews?: boolean } = {},
   ): ParticleEffectDefinition {
-    this.effect = normalizeThreeVfxEffect(effect);
-    this.adoptDefinition();
+    this.adoptDefinition(normalizeThreeVfxEffect(effect));
     this.lightRevision++;
     this.runner.updateDefinition(this.cpuDefinition());
     this.rebuildGpuEmitters();
@@ -803,6 +836,7 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
 
   private draw(timeSeconds: number): void {
     this.lightCandidates.clear();
+    this.slots.update(timeSeconds - this.startedAt);
     if (!this.visible) return;
     this.ensureViews();
     this.parameters.update(timeSeconds - this.startedAt);
@@ -885,7 +919,14 @@ export class ThreeVfxEffectInstance implements VfxEffectInstance {
         renderGeometryOverride: override,
       };
       const key = emitterStaticViewKey(emitter, this.options, context);
-      if (before?.staticKey === key) continue;
+      // Delete and undo can both occur before an editor redraw. A restored
+      // slot with the same ID has a new graph node and no old host holds.
+      if (
+        before?.staticKey === key &&
+        (!emitter.render.slot ||
+          before.anchor?.slot === this.slots.get(emitter.render.slot))
+      )
+        continue;
       const view = createEmitterView(emitter, this.options, context);
       if (before) destroyEmitterView(before, this.options);
       this.emitterViews[i] = view;

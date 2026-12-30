@@ -1,6 +1,6 @@
 ---
 name: nixie-fx-runtime
-description: Integrate compiled NixieFX particle effects into PixiJS or Three.js applications using the public nixie-fx package. Use when an agent needs to install the runtime, load an out/vfx export bundle, implement texture or material providers, mount a renderer, drive effects from a game loop, inspect runtime diagnostics, or clean up NixieFX resources.
+description: Integrate compiled NixieFX particle effects into PixiJS or Three.js applications using the public nixie-fx package. Use when an agent needs to install the runtime, load an out/vfx export bundle, implement texture or material providers, mount a renderer, drive effects from a game loop, inspect runtime diagnostics, or clean up NixieFX resources. Use for v3 prefabs, approved component scripts, Animator playback and project renderer packs.
 ---
 
 # NixieFX Runtime
@@ -8,6 +8,8 @@ description: Integrate compiled NixieFX particle effects into PixiJS or Three.js
 Integrate the generated `out/vfx` artifact. Do not load authoring project files directly in a game.
 
 ## Workflow
+
+For v3 effects, read [component playback](references/prefabs.md) before loading any scripts. Use the matching editor and runtime build.
 
 1. Identify the host renderer, its render loop, asset pipeline, camera or projection, and cleanup lifecycle.
 2. Install only the selected optional peer:
@@ -34,6 +36,8 @@ Use only public entrypoints:
 - `nixie-fx` for backend-neutral contracts and support data.
 - `nixie-fx/pixi` for PixiJS integration.
 - `nixie-fx/three` for Three.js integration.
+- `nixie-fx/components` for explicitly approved sandboxed behavior, input history and the marker ledger.
+- `nixie-fx/project` for project versions and preview pack validation.
 - `nixie-fx/materials` for material graph contracts.
 - `nixie-fx/export` for browser-safe export schemas and loading.
 - `nixie-fx/export/node` only for Node filesystem export tooling.

@@ -19,6 +19,9 @@ interface EffectParameterEntry {
   values: Float64Array;
   /** The host has set it; curves and defaults wait until it is cleared. */
   held: boolean;
+  /** Most recent component output, independent of a temporary host hold. */
+  component: Float64Array;
+  hasComponent: boolean;
 }
 
 /**
@@ -61,6 +64,8 @@ export class ThreeEffectParameters {
         uniform: { value: createUniformValue(parameter) },
         values: new Float64Array(effectParameterSize(parameter)),
         held: false,
+        component: new Float64Array(effectParameterSize(parameter)),
+        hasComponent: false,
       };
       this.entries.set(parameter.name, entry);
       this.uniforms[parameter.name] = entry.uniform;
@@ -84,6 +89,24 @@ export class ThreeEffectParameters {
     writeUniform(entry);
   }
 
+  setComponent(name: string, value: number | ArrayLike<number> | null): void {
+    const entry = this.find(name);
+    if (!entry) return;
+    if (value === null) {
+      if (!entry.hasComponent) return;
+      entry.hasComponent = false;
+    } else {
+      if (typeof value === "number") entry.component.fill(value);
+      else {
+        if (value.length !== entry.component.length)
+          throw new Error(`Component value for "${name}" has the wrong size.`);
+        entry.component.set(value);
+      }
+      entry.hasComponent = true;
+    }
+    if (!entry.held) this.show(entry);
+  }
+
   clear(name: string): void {
     const entry = this.find(name);
     if (!entry?.held) return;
@@ -95,11 +118,13 @@ export class ThreeEffectParameters {
   update(timeSeconds: number): void {
     this.time = timeSeconds;
     this.uniforms[EFFECT_TIME_UNIFORM]!.value = timeSeconds;
-    for (const entry of this.curved) if (!entry.held) this.show(entry);
+    for (const entry of this.curved)
+      if (!entry.held && !entry.hasComponent) this.show(entry);
   }
 
   private show(entry: EffectParameterEntry): void {
-    sampleEffectParameterInto(entry.parameter, this.time, entry.values);
+    if (entry.hasComponent) entry.values.set(entry.component);
+    else sampleEffectParameterInto(entry.parameter, this.time, entry.values);
     writeUniform(entry);
   }
 

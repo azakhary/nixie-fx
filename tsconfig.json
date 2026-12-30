@@ -15,6 +15,7 @@
     "paths": {
       "@/*": ["./src/*"],
       "nixie-fx": ["./src/index.ts"],
+      "nixie-fx/components": ["./src/components.ts"],
       "nixie-fx/project": ["./src/project.ts"],
       "nixie-fx/materials": ["./src/materials.ts"],
       "nixie-fx/pixi": ["./src/pixi.ts"],

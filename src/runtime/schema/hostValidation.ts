@@ -1,3 +1,4 @@
+import { collectPrefabIssues } from "./prefabValidation";
 import type {
   ParticleEffectDefinition,
   ParticleEmitterDefinition,
@@ -14,7 +15,11 @@ import { normalizeHostName } from "../../engine/effectSlots";
 import { materialParamChannels, type ShaderGraph } from "./materials";
 
 export type VfxHostIssueCode =
-  "effect-parameter" | "effect-slot" | "object-emitter";
+  | "effect-parameter"
+  | "effect-slot"
+  | "object-emitter"
+  | "effect-component"
+  | "unsupported-module";
 
 export interface VfxHostIssue {
   severity: "error" | "warning";
@@ -38,6 +43,7 @@ export function collectHostIssues(
   const issues: VfxHostIssue[] = [];
   collectParameterIssues(raw.parameters, issues);
   collectSlotIssues(raw.slots, issues);
+  collectPrefabIssues(raw, effect, issues);
   const slots = new Set(effect.slots?.map((slot) => slot.id));
   effect.emitters.forEach((emitter, index) => {
     const path = `emitters.${index}`;

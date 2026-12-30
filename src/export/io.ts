@@ -11,6 +11,17 @@ export interface ExportIoDirent {
 }
 
 export interface ExportIo {
+  /** Backends with symlinks must check that the canonical file stays under root. */
+  isContainedFile?(root: string, path: string): Promise<boolean>;
+  /** Stage a complete replacement when the backend can rename directories. */
+  stageDirectory?(
+    root: string,
+    preserve?: boolean,
+  ): Promise<{
+    path: string;
+    commit(): Promise<void>;
+    cleanup(): Promise<void>;
+  }>;
   exists(path: string): Promise<boolean>;
   isFile(path: string): Promise<boolean>;
   isDirectory(path: string): Promise<boolean>;

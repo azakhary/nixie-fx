@@ -27,8 +27,8 @@ export type VfxExportedMaterialInstance = MaterialInstance;
 export type VfxExportedMaterialParamValue = MaterialParamValue;
 export type VfxExportedMaterialTextureRef = MaterialTextureRef;
 
-export const VFX_EXPORT_FORMAT_VERSION = 2;
-export type VfxExportFormatVersion = 1 | typeof VFX_EXPORT_FORMAT_VERSION;
+export const VFX_EXPORT_FORMAT_VERSION = 3;
+export type VfxExportFormatVersion = 1 | 2 | typeof VFX_EXPORT_FORMAT_VERSION;
 
 export type StripParticleScalarEditorFields<T> = T extends ParticleScalarValue
   ? Omit<T, "editorMin" | "editorMax">
@@ -92,6 +92,7 @@ export interface VfxExportedEffect {
   sourceHash: string;
   parameters?: ParticleEffectDefinition["parameters"];
   slots?: ParticleEffectDefinition["slots"];
+  components?: ParticleEffectDefinition["components"];
   emitters: VfxExportedEmitter[];
   assets: VfxAssetRef[];
   support: VfxExportSupport;
@@ -119,6 +120,8 @@ export interface VfxManifestEffectEntry {
 export interface VfxManifestAssetEntry {
   id: string;
   type: VfxAssetRef["type"];
+  /** Lowercase SHA-256 of the exported component source. */
+  sha256?: string;
   path: string;
 }
 
@@ -127,6 +130,8 @@ export interface VfxExportManifest {
   version: VfxExportFormatVersion;
   generatedAt: string;
   sourceHash: string;
+  /** SHA-256 of the ordered [logical path, source SHA-256] script inventory. */
+  componentDigest?: string;
   effects: VfxManifestEffectEntry[];
   assets: VfxManifestAssetEntry[];
   validation: VfxValidationResult;

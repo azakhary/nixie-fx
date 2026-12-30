@@ -11,6 +11,8 @@ out/vfx/
 
 Asset folders are not fixed: export preserves each manifest asset's root-relative `path`, such as `spark.png`, `particles/spark.png`, or `materials/fire.material`. Assetless effects produce no asset folders. Resolve only `manifest.assets[*].path` relative to the bundle root. Never reinterpret those paths relative to the source project or import source authoring JSON into a game.
 
+For a v3 bundle inspect every `componentScript` record, verify the approved revision independently of the manifest and check all bytes before preparing behavior. [Component playback](prefabs.md) describes the handoff. Never import a script URL from the bundle into the host.
+
 ## Load and verify
 
 Fetch the manifest first, parse it, fetch every declared effect, then let the official loader verify identities, hashes, validation, and backend support.

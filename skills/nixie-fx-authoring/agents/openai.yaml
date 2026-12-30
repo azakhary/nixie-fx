@@ -1,4 +1,4 @@
 interface:
   display_name: "NixieFX Authoring"
-  short_description: "Create and export NixieFX effects"
+  short_description: "Author effects, Animator tracks and JS prefabs"
   default_prompt: "Use $nixie-fx-authoring to create and validate a particle effect in my NixieFX project."

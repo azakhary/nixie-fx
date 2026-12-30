@@ -25,7 +25,7 @@ import {
 } from "../runtime/backends";
 import { collectVfxBackendSupportReports } from "../runtime/support";
 import {
-  VFX_EXPORT_FORMAT_VERSION,
+  type VfxExportFormatVersion,
   type VfxCompiledEffect,
   type VfxCompiledExport,
   type VfxExportedEffect,
@@ -76,7 +76,7 @@ export function compileVfxEffect(
   const sourceHash = createVfxSourceHash(value);
   const effect: VfxExportedEffect = {
     kind: "vfx-effect",
-    version: normalized.version === 2 ? VFX_EXPORT_FORMAT_VERSION : 1,
+    version: normalized.version,
     generatedAt,
     id: normalized.id,
     name: normalized.name,
@@ -89,6 +89,7 @@ export function compileVfxEffect(
     sourceHash,
     ...(normalized.parameters ? { parameters: normalized.parameters } : {}),
     ...(normalized.slots ? { slots: normalized.slots } : {}),
+    ...(normalized.components ? { components: normalized.components } : {}),
     emitters: serializeExportedEmitters(normalized),
     assets,
     support,
@@ -156,9 +157,11 @@ export function compileVfxManifest(
     mergeVfxValidationResults(effects.map((compiled) => compiled.validation));
   return {
     kind: "vfx-manifest",
-    version: effects.some((e) => e.effect.version === 2)
-      ? VFX_EXPORT_FORMAT_VERSION
-      : 1,
+    version: effects.reduce<VfxExportFormatVersion>(
+      (version, { effect }) =>
+        effect.version > version ? effect.version : version,
+      1,
+    ),
     generatedAt: options.generatedAt ?? new Date().toISOString(),
     sourceHash: createVfxSourceHash(
       effects.map((compiled) => ({
@@ -206,6 +209,14 @@ export function collectExportAssetRefs(
     ...collectParticleTextureRefs(effect, { materialGraphProvider }),
     ...collectPixiVfxMaterialRefs(effect, materialAssetPaths),
     ...collectParticleMeshRefs(effect),
+    ...Array.from(
+      new Set(effect.components?.map(({ script }) => script)),
+      (path) => ({
+        type: "componentScript" as const,
+        id: path,
+        path,
+      }),
+    ),
     ...collectParticleShaderIncludeRefs(effect, {
       materialGraphProvider,
       shaderIncludeProvider: (path) => shaderIncludes?.[path],
@@ -350,6 +361,9 @@ export function dedupeManifestAssets(
       id,
       type: asset.type,
       path: asset.path,
+      ...(asset.type === "componentScript" && asset.sha256
+        ? { sha256: asset.sha256 }
+        : {}),
     });
   }
   return [...byPath.values()];

@@ -1,6 +1,7 @@
 import type { ParticleMeshAssetRef } from "../../engine/particles";
 
-export type VfxAssetKind = "texture" | "material" | "mesh" | "shaderInclude";
+export type VfxAssetKind =
+  "texture" | "material" | "mesh" | "shaderInclude" | "componentScript";
 
 /**
  * V1 game-facing texture reference.
@@ -39,7 +40,17 @@ export interface VfxShaderIncludeAssetRef {
   path: string;
 }
 
+/** Inert JavaScript source, resolved only by an explicitly enabled host. */
+export interface VfxComponentScriptAssetRef {
+  type: "componentScript";
+  id: string;
+  path: string;
+  /** Lowercase SHA-256 hex of the UTF-8 source in a written bundle. */
+  sha256?: string;
+}
+
 export type VfxAssetRef =
+  | VfxComponentScriptAssetRef
   | VfxTextureAssetRef
   | VfxMaterialAssetRef
   | VfxMeshAssetRef

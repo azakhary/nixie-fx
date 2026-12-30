@@ -39,6 +39,10 @@ import {
 } from "../runtime/schema/materials";
 import { EDITOR_PROJECT_FILE_NAME } from "../project/settings";
 import { createVfxSourceHash } from "./hash";
+import {
+  componentInventoryDigest,
+  readComponentSource,
+} from "./componentSources";
 import type { VfxAssetRef } from "../runtime/assets/types";
 import type {
   VfxCompiledEffect,
@@ -109,9 +113,11 @@ export async function writeVfxExportWithIo(
   // effect file's `generatedAt` to equal the manifest's, so a fresh timestamp
   // would rewrite every effect file on each export and bury the one real change
   // in version-control noise. Content changes are tracked by `sourceHash`.
-  const previousStamp = (
-    await readExistingExportManifest(outputRoot.absolutePath, io)
-  )?.generatedAt;
+  const previousManifest = await readExistingExportManifest(
+    outputRoot.absolutePath,
+    io,
+  );
+  const previousStamp = previousManifest?.generatedAt;
   const generatedAt =
     options.generatedAt ??
     (typeof previousStamp === "string" && previousStamp
@@ -128,13 +134,25 @@ export async function writeVfxExportWithIo(
   // Incremental mode: a single requested effect is compiled, validated and
   // merged into whatever bundle already sits in the output folder, instead of
   // wiping and rewriting every effect.
-  const incremental = options.effectFile !== undefined;
-  const sourceFiles = selectSourceEffectFiles(
-    await listSourceEffectFiles(effectsRoot.absolutePath, io, {
-      excludeRoots: [outputRoot.absolutePath],
-    }),
-    options.effectFile,
-  );
+  const allFiles = await listSourceEffectFiles(effectsRoot.absolutePath, io, {
+    excludeRoots: [outputRoot.absolutePath],
+  });
+  const selected = selectSourceEffectFiles(allFiles, options.effectFile);
+  // Scripts may be shared across effects. Rebuild every dependent when a
+  // script changed rather than shipping mismatched source and digest pairs.
+  const scripts: ScriptSnapshots = new Map();
+  let incremental = options.effectFile !== undefined;
+  if (incremental && previousManifest) {
+    for (const asset of previousManifest.assets) {
+      if (asset.type !== "componentScript") continue;
+      const snapshot = await snapshotScript(assetRoot, asset.path, scripts, io);
+      if (typeof snapshot === "string" || snapshot.sha256 !== asset.sha256) {
+        incremental = false;
+        break;
+      }
+    }
+  }
+  const sourceFiles = incremental ? selected : allFiles;
   const materialContext = await listProjectMaterialContext(assetRoot, io, {
     excludeRoots: [outputRoot.absolutePath],
   });
@@ -168,12 +186,14 @@ export async function writeVfxExportWithIo(
       assetRoot,
       assetRedirects,
       io,
+      scripts,
     ),
   ]);
 
-  if (!incremental) await io.resetDir(outputRoot.absolutePath);
-
   if (!validation.valid) {
+    // Keep the last working bundle available on a failed refresh.
+    if (!incremental && !previousManifest)
+      await io.resetDir(outputRoot.absolutePath);
     const diagnostics: VfxExportWriteDiagnostics = {
       kind: "vfx-export-diagnostics",
       version: compiled.manifest.version,
@@ -212,6 +232,15 @@ export async function writeVfxExportWithIo(
     };
   }
 
+  for (const asset of compiled.manifest.assets) {
+    if (asset.type === "componentScript") {
+      const snapshot = scripts.get(asset.path);
+      if (!snapshot || typeof snapshot === "string")
+        throw new Error("Missing validated component source.");
+      asset.sha256 = snapshot.sha256;
+    }
+  }
+
   // Incremental merge: read the bundle already on disk, keep every other
   // effect, and republish it alongside the freshly compiled one.
   const carried = incremental
@@ -226,98 +255,115 @@ export async function writeVfxExportWithIo(
       )
     : compiled.manifest;
 
-  const writtenFiles: VfxExportWrittenFile[] = [];
-  for (const effect of compiled.effects) {
+  const digest = await componentInventoryDigest(manifest);
+  if (digest) manifest.componentDigest = digest;
+
+  // Stage full and prefab exports on the output volume. File System Access
+  // lacks atomic directory renames. There, commit the manifest last.
+  const stage =
+    !incremental || manifest.version === 3 || previousManifest?.version === 3
+      ? await io.stageDirectory?.(outputRoot.absolutePath, incremental)
+      : undefined;
+  try {
+    if (stage) outputRoot.absolutePath = stage.path;
+    else if (!incremental) await io.resetDir(outputRoot.absolutePath);
+    const writtenFiles: VfxExportWrittenFile[] = [];
+    for (const effect of compiled.effects) {
+      writtenFiles.push(
+        await writeJsonFile(
+          outputRoot.absolutePath,
+          effect.path,
+          effect.effect,
+          {
+            kind: "effect",
+            projectOutputPath: outputRoot.relativePath,
+          },
+          io,
+        ),
+      );
+    }
+    for (const asset of compiled.manifest.assets) {
+      const materialId = Object.keys(materialContext.assetPaths).find(
+        (id) => materialContext.assetPaths[id] === asset.path,
+      );
+      if (materialId && materialContext.expandedGraphIds?.has(materialId)) {
+        writtenFiles.push(
+          await writeJsonFile(
+            outputRoot.absolutePath,
+            asset.path,
+            materialContext.graphs[materialId],
+            { kind: "asset", projectOutputPath: outputRoot.relativePath },
+            io,
+          ),
+        );
+        continue;
+      }
+      writtenFiles.push(
+        await copyExportAsset(
+          assetRoot.absolutePath,
+          outputRoot.absolutePath,
+          outputRoot.relativePath,
+          asset.path,
+          io,
+          scripts,
+        ),
+      );
+    }
+    // Carried effect files only ever change in `generatedAt`, which the loader
+    // requires to equal the manifest's. Their `sourceHash` is untouched, so the
+    // bundle stays a faithful export of unchanged sources.
+    for (const entry of carried.effects) {
+      if (entry.effect.generatedAt === generatedAt) continue;
+      writtenFiles.push(
+        await writeJsonFile(
+          outputRoot.absolutePath,
+          entry.manifestEntry.path,
+          { ...entry.effect, generatedAt },
+          { kind: "effect", projectOutputPath: outputRoot.relativePath },
+          io,
+        ),
+      );
+    }
+    if (incremental) {
+      writtenFiles.push(
+        ...(await deleteOrphanExportFiles(
+          carried.previousManifest,
+          manifest,
+          outputRoot,
+          io,
+        )),
+      );
+    }
     writtenFiles.push(
       await writeJsonFile(
         outputRoot.absolutePath,
-        effect.path,
-        effect.effect,
+        MANIFEST_FILE,
+        manifest,
         {
-          kind: "effect",
+          kind: "manifest",
           projectOutputPath: outputRoot.relativePath,
         },
         io,
       ),
     );
-  }
-  for (const asset of compiled.manifest.assets) {
-    const materialId = Object.keys(materialContext.assetPaths).find(
-      (id) => materialContext.assetPaths[id] === asset.path,
-    );
-    if (materialId && materialContext.expandedGraphIds?.has(materialId)) {
-      writtenFiles.push(
-        await writeJsonFile(
-          outputRoot.absolutePath,
-          asset.path,
-          materialContext.graphs[materialId],
-          { kind: "asset", projectOutputPath: outputRoot.relativePath },
-          io,
-        ),
-      );
-      continue;
-    }
-    writtenFiles.push(
-      await copyExportAsset(
-        assetRoot.absolutePath,
-        outputRoot.absolutePath,
-        outputRoot.relativePath,
-        asset.path,
-        io,
-      ),
-    );
-  }
-  // Carried effect files only ever change in `generatedAt`, which the loader
-  // requires to equal the manifest's. Their `sourceHash` is untouched, so the
-  // bundle stays a faithful export of unchanged sources.
-  for (const entry of carried.effects) {
-    if (entry.effect.generatedAt === generatedAt) continue;
-    writtenFiles.push(
-      await writeJsonFile(
-        outputRoot.absolutePath,
-        entry.manifestEntry.path,
-        { ...entry.effect, generatedAt },
-        { kind: "effect", projectOutputPath: outputRoot.relativePath },
-        io,
-      ),
-    );
-  }
-  if (incremental) {
-    writtenFiles.push(
-      ...(await deleteOrphanExportFiles(
-        carried.previousManifest,
-        manifest,
-        outputRoot,
-        io,
-      )),
-    );
-  }
-  writtenFiles.push(
-    await writeJsonFile(
-      outputRoot.absolutePath,
-      MANIFEST_FILE,
-      manifest,
-      {
-        kind: "manifest",
-        projectOutputPath: outputRoot.relativePath,
-      },
-      io,
-    ),
-  );
 
-  return {
-    ok: true,
-    blocked: false,
-    generatedAt,
-    projectRoot,
-    effectDataPath: effectsRoot.relativePath,
-    assetRootPath: assetRoot.relativePath,
-    outputPath: outputRoot.relativePath,
-    effectCount: compiled.effects.length,
-    writtenFiles,
-    validation,
-    manifest,
-  };
+    await stage?.commit();
+    return {
+      ok: true,
+      blocked: false,
+      generatedAt,
+      projectRoot,
+      effectDataPath: effectsRoot.relativePath,
+      assetRootPath: assetRoot.relativePath,
+      outputPath: outputRoot.relativePath,
+      effectCount: compiled.effects.length,
+      writtenFiles,
+      validation,
+      manifest,
+    };
+  } finally {
+    await stage?.cleanup();
+  }
 }
 
 interface CarriedExportEffect {
@@ -419,6 +465,10 @@ function mergeIncrementalManifest(
   );
   return {
     ...compiledManifest,
+    version: carried.reduce<VfxExportManifest["version"]>(
+      (v, c) => (c.effect.version > v ? c.effect.version : v),
+      compiledManifest.version,
+    ),
     generatedAt,
     sourceHash: createVfxSourceHash(
       effects.map((entry) => ({
@@ -908,11 +958,37 @@ function createCompiledEffectPath(sourceRelativePath: string): string {
   return `${EFFECTS_DIR}/${relativePath}`;
 }
 
+type ScriptSnapshots = Map<string, { source: string; sha256: string } | string>;
+
+async function snapshotScript(
+  assetRoot: ProjectRelativeDirectory,
+  path: string,
+  scripts: ScriptSnapshots,
+  io: ExportIo,
+) {
+  const known = scripts.get(path);
+  if (known) return known;
+  try {
+    const snapshot = await readComponentSource(
+      assetRoot.absolutePath,
+      path,
+      io,
+    );
+    scripts.set(path, snapshot);
+    return snapshot;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    scripts.set(path, message);
+    return message;
+  }
+}
+
 async function validateCompiledAssets(
   effects: readonly VfxCompiledEffect[],
   assetRoot: ProjectRelativeDirectory,
   redirects: VfxAssetRedirectMap,
   io: ExportIo,
+  scripts: ScriptSnapshots,
 ): Promise<VfxValidationResult> {
   const issues: VfxValidationIssue[] = [];
   const blockers: VfxExportBlocker[] = [];
@@ -924,6 +1000,7 @@ async function validateCompiledAssets(
         assetRoot,
         redirects,
         io,
+        scripts,
       );
       if (!error) continue;
       const path = `${
@@ -953,7 +1030,16 @@ async function validateCompiledAsset(
   assetRoot: ProjectRelativeDirectory,
   redirects: VfxAssetRedirectMap,
   io: ExportIo,
+  scripts: ScriptSnapshots,
 ): Promise<string | null> {
+  if (asset.path.split(/[\\/]/).includes(".nixie"))
+    return "Project preview files cannot be game assets.";
+  if (asset.type === "componentScript") {
+    const snapshot = await snapshotScript(assetRoot, asset.path, scripts, io);
+    if (typeof snapshot === "string") return snapshot;
+    asset.sha256 = snapshot.sha256;
+    return null;
+  }
   if (asset.type === "texture") {
     const validation = validateVfxTextureAssetPath(asset.path);
     if (!validation.valid || !validation.path) return null;
@@ -1039,6 +1125,7 @@ async function copyExportAsset(
   projectOutputPath: string,
   path: string,
   io: ExportIo,
+  scripts: ScriptSnapshots,
 ): Promise<VfxExportWrittenFile> {
   const relativePath = normalizeSafeProjectRelativePath(
     path,
@@ -1060,7 +1147,10 @@ async function copyExportAsset(
     target,
     "Export asset path escapes output folder",
   );
-  await io.copyFile(source, target);
+  const script = scripts.get(path);
+  if (script && typeof script !== "string")
+    await io.writeTextFile(target, script.source);
+  else await io.copyFile(source, target);
   return {
     kind: "asset",
     path: `${projectOutputPath}/${relativePath}`.replace(/\\/g, "/"),

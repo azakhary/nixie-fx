@@ -63,7 +63,20 @@ const EFFECTS_DIR = "effects";
 export function compareVfxExportToSources(
   manifest: unknown,
   sources: readonly VfxExportSourceInput[],
+  /** SHA-256 of each current component source. An unchecked script is stale. */
+  componentDigests: Readonly<Record<string, string>> = {},
 ): VfxExportComparison {
+  const exportedDigests = new Map<string, string>();
+  if (isRecord(manifest) && Array.isArray(manifest.assets)) {
+    for (const asset of manifest.assets)
+      if (
+        isRecord(asset) &&
+        asset.type === "componentScript" &&
+        typeof asset.path === "string" &&
+        typeof asset.sha256 === "string"
+      )
+        exportedDigests.set(asset.path, asset.sha256);
+  }
   const entries = readManifestEffectEntries(manifest);
   const byPath = new Map<string, VfxManifestEffectEntry>();
   const bySourceFile = new Map<string, VfxManifestEffectEntry>();
@@ -86,9 +99,23 @@ export function compareVfxExportToSources(
       continue;
     }
     matched.add(entry);
+    const source = input.source;
+    const scriptChanged =
+      isRecord(source) &&
+      Array.isArray(source.components) &&
+      source.components.some(
+        (c) =>
+          !isRecord(c) ||
+          typeof c.script !== "string" ||
+          !exportedDigests.has(c.script) ||
+          exportedDigests.get(c.script) !== componentDigests[c.script],
+      );
     effects.push({
       path: input.path,
-      status: entry.sourceHash === sourceHash ? "exported" : "stale",
+      status:
+        !scriptChanged && entry.sourceHash === sourceHash
+          ? "exported"
+          : "stale",
       sourceHash,
       exportedPath: entry.path,
       effectId: entry.id,

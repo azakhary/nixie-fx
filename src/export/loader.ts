@@ -1,3 +1,4 @@
+import { isVfxComponentScriptPath } from "../runtime/assets/paths";
 import { createVfxSourceHash } from "./hash";
 import { VFX_EXPORT_FORMAT_VERSION } from "./schema";
 import type {
@@ -77,6 +78,8 @@ export function loadVfxExportBundle(
     }
     const effect = parseVfxExportedEffect(input.effectsByPath[entry.path]);
     assertEffectMatchesManifestEntry(effect, entry, manifest.generatedAt);
+    if (effect.version > manifest.version)
+      throw new Error(`Manifest version is too old for "${effect.id}".`);
     for (const asset of effect.assets) {
       if (!manifestHasAsset(manifest.assets, asset)) {
         throw new Error(
@@ -142,7 +145,9 @@ export function parseVfxExportManifest(value: unknown): VfxExportManifest {
     parseManifestEffectEntry(entry, index);
   }
   for (const [index, asset] of assets.entries()) {
-    parseManifestAssetEntry(asset, index);
+    const parsed = parseManifestAssetEntry(asset, index);
+    if (parsed.type === "componentScript" && record.version !== 3)
+      throw new Error("Component scripts require a v3 manifest.");
   }
   return value as VfxExportManifest;
 }
@@ -163,6 +168,30 @@ export function parseVfxExportedEffect(value: unknown): VfxExportedEffect {
   for (const [index, asset] of assets.entries()) {
     parseManifestAssetEntry(asset, index);
   }
+  if (record.components !== undefined) {
+    if (record.version !== 3)
+      throw new Error("Components require a v3 effect.");
+    const paths = new Set(
+      assets
+        .map((a) => a as VfxManifestAssetEntry)
+        .filter((a) => a.type === "componentScript")
+        .map((a) => a.path),
+    );
+    for (const c of requireArray(record.components, "VFX effect components")) {
+      const script = requireRecord(c, "VFX effect component").script;
+      if (!isVfxComponentScriptPath(script) || !paths.has(script)) {
+        throw new Error(
+          "VFX component references an undeclared or invalid script.",
+        );
+      }
+    }
+  }
+  if (
+    record.version !== 3 &&
+    Array.isArray(record.slots) &&
+    record.slots.some((slot) => slot?.animation || slot?.parentId)
+  )
+    throw new Error("Animated slots require a v3 effect.");
   return value as VfxExportedEffect;
 }
 
@@ -195,13 +224,22 @@ function parseManifestAssetEntry(
     record.type !== "texture" &&
     record.type !== "material" &&
     record.type !== "mesh" &&
-    record.type !== "shaderInclude"
+    record.type !== "shaderInclude" &&
+    record.type !== "componentScript"
   ) {
     throw new Error(`VFX manifest asset ${index} has unsupported type.`);
   }
   normalizeExportPath(
     requireString(record.path, `VFX manifest asset ${index} path`),
   );
+  if (
+    record.type === "componentScript" &&
+    (!isVfxComponentScriptPath(record.path) ||
+      (record.sha256 !== undefined &&
+        (typeof record.sha256 !== "string" ||
+          !/^[a-f0-9]{64}$/.test(record.sha256))))
+  )
+    throw new Error(`Invalid VFX component asset at index ${index}.`);
   return value as VfxManifestAssetEntry;
 }
 
@@ -252,7 +290,10 @@ function manifestHasAsset(
   asset: VfxManifestAssetEntry,
 ): boolean {
   return entries.some(
-    (entry) => entry.type === asset.type && entry.path === asset.path,
+    (entry) =>
+      entry.type === asset.type &&
+      entry.path === asset.path &&
+      (asset.type !== "componentScript" || entry.sha256 === asset.sha256),
   );
 }
 
@@ -283,9 +324,9 @@ function assertUnique(
 }
 
 function assertFormatVersion(value: unknown, label: string): void {
-  if (value !== 1 && value !== VFX_EXPORT_FORMAT_VERSION) {
+  if (value !== 1 && value !== 2 && value !== VFX_EXPORT_FORMAT_VERSION) {
     throw new Error(
-      `${label} version must be ${VFX_EXPORT_FORMAT_VERSION}; received ${String(
+      `${label} version must be 1, 2 or ${VFX_EXPORT_FORMAT_VERSION}; received ${String(
         value,
       )}.`,
     );

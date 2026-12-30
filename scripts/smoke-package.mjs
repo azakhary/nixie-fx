@@ -8,6 +8,11 @@ const dist = resolve(root, "dist");
 
 const entryChecks = [
   {
+    file: "components.js",
+    required: ["prepareComponents", "createInputHistory"],
+    forbiddenImports: ["pixi.js", "three", "node:"],
+  },
+  {
     file: "index.js",
     required: [
       "ParticleEffectRunner",

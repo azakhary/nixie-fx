@@ -1,4 +1,4 @@
 interface:
   display_name: "NixieFX Runtime"
-  short_description: "Integrate NixieFX effects into games"
+  short_description: "Integrate exported effects and sandboxed prefabs"
   default_prompt: "Use $nixie-fx-runtime to integrate an exported NixieFX effect into my game runtime."

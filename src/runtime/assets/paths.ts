@@ -163,3 +163,21 @@ function extensionOf(path: string): string | null {
   if (dotIndex <= 0 || dotIndex === name.length - 1) return null;
   return name.slice(dotIndex).toLowerCase();
 }
+
+/** Component entries are inert files under the asset root. No URL syntax,
+ * hidden folders, empty segments, alias paths or reserved export roots. */
+export function isVfxComponentScriptPath(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= 512 &&
+    value.startsWith("components/") &&
+    /\.m?js$/.test(value) &&
+    value
+      .split("/")
+      .every(
+        (part) =>
+          part.toLowerCase() !== "node_modules" &&
+          /^[a-zA-Z0-9_-](?:[a-zA-Z0-9_. -]*[a-zA-Z0-9_-])?$/.test(part),
+      )
+  );
+}

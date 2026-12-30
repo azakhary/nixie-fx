@@ -22,6 +22,8 @@ A NixieFX authoring project is a folder containing `vfx-editor.prj`. Read that m
 }
 ```
 
+This example is a version 1 project. Three effects with slot hierarchy, tracks or components use effect version 3 and require project version 2 for safe editing. Preserve v1/v2 effects. Use the matching editor to upgrade a **copy** and close older writable sessions. See [prefab authoring](prefabs.md).
+
 ## Path semantics
 
 - Resolve `effectDataPath`, `assetRootPath`, and `outputPath` from the project folder.

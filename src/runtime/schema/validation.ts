@@ -319,14 +319,15 @@ function validateRawEffectEnvelope(
   if (
     "version" in source &&
     source.version !== EFFECT_VERSION &&
-    source.version !== 2
+    source.version !== 2 &&
+    source.version !== 3
   ) {
     addIssue(
       collector,
       "error",
       "bad-version",
       "version",
-      `Effect version must be ${EFFECT_VERSION}.`,
+      "Effect version must be 1, 2 or 3.",
     );
   }
 }
@@ -1251,8 +1252,9 @@ function validateNumber(
 }
 
 function numericRuleForPath(path: string): NumericRule | undefined {
-  // Parameters mean whatever the host wants, in any range.
-  if (path.startsWith("parameters.")) return undefined;
+  // Host parameters and component props have their own units and ranges.
+  if (path.startsWith("parameters.") || /^components\.\d+\.props\./.test(path))
+    return undefined;
   if (path.includes(".initializeParticle.color.intensity.")) {
     if (
       path.endsWith(".value") ||
