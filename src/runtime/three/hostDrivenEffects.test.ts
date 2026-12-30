@@ -15,6 +15,8 @@ import {
   Vector4,
   type Material,
   type ShaderMaterial,
+  type WebGLProgramParametersWithUniforms,
+  type WebGLRenderer,
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 import { normalizeParticleEffect } from "../../engine/particles";
@@ -338,6 +340,130 @@ describe("slots and layers", () => {
     const count = uses.length;
     instance.update(0.01);
     expect(uses.length).toBe(count);
+  });
+});
+
+describe("shadows of mesh particles", () => {
+  const particles = {
+    emitters: [
+      {
+        id: "splash",
+        mode: "mesh",
+        mesh: {
+          renderMode: "meshAsset",
+          asset: { id: "splash", type: "mesh", path: "splash" },
+        },
+        timeline: { start: 0 },
+        duration: 1,
+        maxParticles: 4,
+        spawn: {
+          rate: 0,
+          bursts: [
+            { time: 0, count: 1 },
+            { time: 0.2, count: 1 },
+          ],
+        },
+        initializeParticle: { lifetime: { mode: "constant", value: 1 } },
+        render: {
+          material: { id: "m", shaderId: "flow" },
+          castShadow: true,
+        },
+      },
+    ],
+  };
+  const aging = (base: "raw" | "standard") =>
+    normalizeShaderGraph({
+      ...graph,
+      code: {
+        ...graph.code,
+        base,
+        vertex:
+          base === "raw"
+            ? "void main() { gl_Position = projectionMatrix * modelViewMatrix * vec4(position * nfxParticleLife + nfxDynamic.xyz * nfxParticleColor.a, 1.); }"
+            : "",
+        vertexChunks:
+          base === "standard"
+            ? {
+                begin_vertex:
+                  "vec3 transformed = position * nfxParticleLife + nfxDynamic.xyz * nfxParticleColor.a;",
+              }
+            : {},
+        fragment: base === "raw" ? "void main() { gl_FragColor = tint; }" : "",
+      },
+    });
+  const names = ["nfxParticleLife", "nfxParticleColor", "nfxDynamic"];
+  /** The uniforms that the program of a material reads. */
+  const compiled = (material: Material) => {
+    if ((material as ShaderMaterial).isShaderMaterial)
+      return (material as ShaderMaterial).uniforms;
+    const shader = {
+      uniforms: {},
+      vertexShader: "#include <begin_vertex>",
+      fragmentShader: "",
+    } as unknown as WebGLProgramParametersWithUniforms;
+    material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
+    return shader.uniforms;
+  };
+
+  it.each(["raw", "standard"] as const)(
+    "keep the age of their own particle with a %s material",
+    (base) => {
+      const shader = aging(base);
+      const geometry = new PlaneGeometry();
+      const { instance, meshes, renderer } = setup(particles, {
+        materialGraphProvider: () => shader,
+        meshProvider: { getMeshGeometry: () => geometry },
+      });
+      for (let step = 0; step < 5; step++) instance.update(0.1);
+      const drawn = meshes().filter((mesh) => mesh.visible && mesh.castShadow);
+      expect(drawn).toHaveLength(2);
+      const seen = drawn.map((mesh) => compiled(mesh.material as Material));
+      const depths = drawn.map((mesh) => mesh.customDepthMaterial!);
+      const shadows = depths.map(compiled);
+      const lives = () =>
+        shadows.map((shadow) => shadow.nfxParticleLife!.value);
+      const before = lives() as number[];
+      expect(before[0]).toBeGreaterThan(0);
+      expect(before[1]).toBeGreaterThan(0);
+      expect(before[0]).not.toBeCloseTo(before[1]!);
+      drawn.forEach((mesh, index) => {
+        expect(mesh.customDistanceMaterial).toBe(depths[index]);
+        for (const name of names)
+          expect(shadows[index]![name]).toBe(seen[index]![name]);
+        // What the effect shares stays shared.
+        expect(shadows[index]!.tint).toBe(shadows[0]!.tint);
+      });
+      // Particles still draw their shadows with one program.
+      expect(depths[0]!.customProgramCacheKey()).toBe(
+        depths[1]!.customProgramCacheKey(),
+      );
+      instance.update(0.1);
+      lives().forEach((life, index) =>
+        expect(life).toBeGreaterThan(before[index]!),
+      );
+
+      const disposed = depths.map((depth) => vi.spyOn(depth, "dispose"));
+      renderer.removeEffect(instance);
+      for (const spy of disposed) expect(spy).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("keep the age of an object, which draws with the material of the view", () => {
+    const shader = aging("raw");
+    const { instance, meshes, renderer } = setup(
+      { emitters: [objectEmitter("bell", { render: { castShadow: true } })] },
+      { materialGraphProvider: () => shader },
+    );
+    instance.setRenderGeometry("bell", new PlaneGeometry());
+    instance.seek(0.5);
+    const mesh = meshes()[0]!;
+    const depth = mesh.customDepthMaterial as ShaderMaterial;
+    for (const name of names)
+      expect(depth.uniforms[name]).toBe(uniformsOf(mesh)[name]);
+    expect(depth.uniforms.nfxParticleLife!.value).toBeCloseTo(0.5);
+    const disposed = vi.spyOn(depth, "dispose");
+    renderer.removeEffect(instance);
+    expect(disposed).toHaveBeenCalledTimes(1);
   });
 });
 

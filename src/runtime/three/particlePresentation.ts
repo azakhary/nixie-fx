@@ -424,9 +424,10 @@ export class ThreeParticlePresentation {
     mesh.castShadow = emitter.render.castShadow === true;
     mesh.receiveShadow = emitter.render.receiveShadow === true;
     if (mesh.castShadow && view.code) {
-      // A shader that moves its vertices moves them in the shadow too.
-      const depth = view.code.createDepthMaterial?.();
-      const distance = view.code.createDistanceMaterial?.();
+      // A shader that moves its vertices moves them in the shadow too, with the
+      // `nfxParticle*` uniforms of this mesh and not those of the base material.
+      const depth = view.code.createDepthMaterial?.(material);
+      const distance = view.code.createDistanceMaterial?.(material);
       if (depth) mesh.customDepthMaterial = depth;
       if (distance) mesh.customDistanceMaterial = distance;
     }
